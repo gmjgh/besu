@@ -1,0 +1,49 @@
+# Started by universitas/devnet.sh, which sets IMAGE and BOOTNODE.
+x-besu: &besu
+  image: ${IMAGE}
+  restart: unless-stopped
+  networks: [universitas]
+  command: >
+    --data-path=/data
+    --genesis-file=/genesis.json
+    --bootnodes=${BOOTNODE}
+    --p2p-port=30303
+    --rpc-http-enabled
+    --rpc-http-host=0.0.0.0
+    --rpc-http-api=ETH,NET,WEB3,QBFT,TXPOOL
+    --rpc-http-cors-origins=*
+    --host-allowlist=*
+    --min-gas-price=0
+    --tx-pool-enable-balance-check=false
+    --sync-min-peers=1
+
+services:
+  node1:
+    <<: *besu
+    command: >
+      --data-path=/data --genesis-file=/genesis.json --p2p-port=30303
+      --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-api=ETH,NET,WEB3,QBFT,TXPOOL
+      --rpc-http-cors-origins=* --host-allowlist=* --min-gas-price=0 --tx-pool-enable-balance-check=false
+    volumes: ["./nodes/node1/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
+    ports: ["8545:8545"]
+    networks: { universitas: { ipv4_address: 172.28.0.11 } }
+  node2:
+    <<: *besu
+    volumes: ["./nodes/node2/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
+    ports: ["8546:8545"]
+    networks: { universitas: { ipv4_address: 172.28.0.12 } }
+  node3:
+    <<: *besu
+    volumes: ["./nodes/node3/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
+    ports: ["8547:8545"]
+    networks: { universitas: { ipv4_address: 172.28.0.13 } }
+  node4:
+    <<: *besu
+    volumes: ["./nodes/node4/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
+    ports: ["8548:8545"]
+    networks: { universitas: { ipv4_address: 172.28.0.14 } }
+
+networks:
+  universitas:
+    ipam:
+      config: [{ subnet: 172.28.0.0/24 }]

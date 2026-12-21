@@ -35,7 +35,16 @@ Needs JDK 25.
 ./gradlew installDist
 ```
 
-## Start a 4-validator devnet
+## Start a 4-validator devnet with Docker
+
+```bash
+./gradlew distDocker
+BESU_IMAGE=hyperledger/besu:develop universitas/devnet.sh
+```
+
+Then deploy the contracts from governrule_contracts with `--rpc-url http://localhost:8545`.
+
+## Start a 4-validator devnet by hand
 
 ```bash
 build/install/besu/bin/besu operator generate-blockchain-config \
