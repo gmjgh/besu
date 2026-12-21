@@ -442,6 +442,25 @@ public interface GenesisConfigOptions {
   Optional<Address> getWithdrawalRequestContractAddress();
 
   /**
+   * Universitas: address of the GasExemptionRegistry contract whose listed senders may transact below
+   * the minimum gas price.
+   *
+   * @return the registry address, if the gas-exemption rule is enabled
+   */
+  default Optional<Address> getGasExemptionRegistryAddress() {
+    return Optional.empty();
+  }
+
+  /**
+   * Universitas: network-wide minimum effective gas price for senders that are not exempt.
+   *
+   * @return the minimum gas price, if the gas-exemption rule is enabled
+   */
+  default Optional<Wei> getGasExemptionMinGasPrice() {
+    return Optional.empty();
+  }
+
+  /**
    * The deposit contract address that should be in the logger field in Receipt of Deposit
    * transaction
    *

@@ -245,6 +245,7 @@ public class ProtocolScheduleBuilder {
       final ProtocolSpecBuilder definition,
       final Function<ProtocolSpecBuilder, ProtocolSpecBuilder> modifier) {
     definition.badBlocksManager(badBlockManager);
+    definition.gasExemptionPolicy(GasExemptionPolicy.fromConfig(config));
 
     return modifier.apply(definition).build(protocolSchedule);
   }

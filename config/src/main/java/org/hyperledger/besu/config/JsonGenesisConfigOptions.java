@@ -52,6 +52,8 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
   private static final String CHECKPOINT_CONFIG_KEY = "checkpoint";
   private static final String BLOB_SCHEDULE_CONFIG_KEY = "blobschedule";
   private static final String ZERO_BASE_FEE_KEY = "zerobasefee";
+  private static final String GAS_EXEMPTION_REGISTRY_KEY = "gasexemptionregistry";
+  private static final String GAS_EXEMPTION_MIN_GAS_PRICE_KEY = "gasexemptionmingasprice";
   private static final String FIXED_BASE_FEE_KEY = "fixedbasefee";
   private static final String WITHDRAWAL_REQUEST_CONTRACT_ADDRESS_KEY =
       "withdrawalrequestcontractaddress";
@@ -425,6 +427,16 @@ public class JsonGenesisConfigOptions implements GenesisConfigOptions {
   @Override
   public boolean isZeroBaseFee() {
     return getOptionalBoolean(ZERO_BASE_FEE_KEY).orElse(false);
+  }
+
+  @Override
+  public Optional<Address> getGasExemptionRegistryAddress() {
+    return JsonUtil.getString(configRoot, GAS_EXEMPTION_REGISTRY_KEY).map(Address::fromHexString);
+  }
+
+  @Override
+  public Optional<Wei> getGasExemptionMinGasPrice() {
+    return JsonUtil.getString(configRoot, GAS_EXEMPTION_MIN_GAS_PRICE_KEY).map(Wei::fromHexString);
   }
 
   @Override

@@ -70,6 +70,7 @@ public class ProtocolSpecBuilder {
   private BiFunction<EVM, PrecompileContractRegistry, MessageCallProcessor>
       messageCallProcessorBuilder;
   private TransactionProcessorBuilder transactionProcessorBuilder;
+  private Optional<GasExemptionPolicy> gasExemptionPolicy = Optional.empty();
 
   private BlockProcessorBuilder blockProcessorBuilder;
   private BlockValidatorBuilder blockValidatorBuilder;
@@ -200,6 +201,11 @@ public class ProtocolSpecBuilder {
       final BiFunction<EVM, PrecompileContractRegistry, MessageCallProcessor>
           messageCallProcessorBuilder) {
     this.messageCallProcessorBuilder = messageCallProcessorBuilder;
+    return this;
+  }
+
+  public ProtocolSpecBuilder gasExemptionPolicy(final Optional<GasExemptionPolicy> policy) {
+    this.gasExemptionPolicy = policy;
     return this;
   }
 
@@ -396,6 +402,7 @@ public class ProtocolSpecBuilder {
             transactionValidatorFactory,
             contractCreationProcessor,
             messageCallProcessor);
+    transactionProcessor.setGasExemptionPolicy(gasExemptionPolicy);
 
     final BlockHeaderValidator blockHeaderValidator =
         createBlockHeaderValidator(

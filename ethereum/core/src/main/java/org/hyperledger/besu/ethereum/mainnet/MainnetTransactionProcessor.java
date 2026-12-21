@@ -88,6 +88,9 @@ public class MainnetTransactionProcessor {
 
   private final TopLevelTransactionSupport topLevelSupport;
 
+  /** Universitas: optional gas-exemption consensus rule. */
+  private Optional<GasExemptionPolicy> gasExemptionPolicy = Optional.empty();
+
   private MainnetTransactionProcessor(
       final GasCalculator gasCalculator,
       final TransactionValidatorFactory transactionValidatorFactory,
@@ -130,6 +133,19 @@ public class MainnetTransactionProcessor {
    * @see MainnetTransactionValidator
    * @see TransactionValidationParams
    */
+  /**
+   * Universitas: enables the gas-exemption consensus rule for this processor.
+   *
+   * @param policy the policy, or empty to disable
+   */
+  public void setGasExemptionPolicy(final Optional<GasExemptionPolicy> policy) {
+    this.gasExemptionPolicy = policy;
+  }
+
+  public Optional<GasExemptionPolicy> getGasExemptionPolicy() {
+    return gasExemptionPolicy;
+  }
+
   public TransactionProcessingResult processTransaction(
       final WorldUpdater worldState,
       final ProcessableBlockHeader blockHeader,
@@ -236,6 +252,22 @@ public class MainnetTransactionProcessor {
       if (!validationResult.isValid()) {
         LOG.debug("Invalid transaction: {}", validationResult.getErrorMessage());
         return TransactionProcessingResult.invalid(validationResult);
+      }
+
+      // Applied to real transactions only (block import, block building, transaction pool).
+      // RPC simulations such as eth_call allow contract senders and keep their zero gas price.
+      if (gasExemptionPolicy.isPresent()
+          && !transactionValidationParams.isAllowContractAddressAsSender()) {
+        final Wei effectivePrice =
+            feeMarket.getTransactionPriceCalculator().price(transaction, blockHeader.getBaseFee());
+        validationResult =
+            gasExemptionPolicy
+                .get()
+                .check(worldState, transaction, effectivePrice, blockHeader.getTimestamp());
+        if (!validationResult.isValid()) {
+          LOG.debug("Invalid transaction: {}", validationResult.getErrorMessage());
+          return TransactionProcessingResult.invalid(validationResult);
+        }
       }
 
       operationTracer.tracePrepareTransaction(worldState, transaction);
