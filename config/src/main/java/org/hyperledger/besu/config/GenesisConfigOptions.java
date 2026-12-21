@@ -442,8 +442,8 @@ public interface GenesisConfigOptions {
   Optional<Address> getWithdrawalRequestContractAddress();
 
   /**
-   * Universitas: address of the GasExemptionRegistry contract whose listed senders may transact below
-   * the minimum gas price.
+   * Universitas: address of the GasExemptionRegistry contract whose listed senders may transact
+   * below the minimum gas price.
    *
    * @return the registry address, if the gas-exemption rule is enabled
    */

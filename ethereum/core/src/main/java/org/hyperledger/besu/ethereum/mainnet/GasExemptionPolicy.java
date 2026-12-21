@@ -31,8 +31,8 @@ import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 
 /**
- * Universitas consensus rule: a transaction whose effective gas price is below the network minimum is
- * valid only when its sender is listed as exempt in the GasExemptionRegistry contract.
+ * Universitas consensus rule: a transaction whose effective gas price is below the network minimum
+ * is valid only when its sender is listed as exempt in the GasExemptionRegistry contract.
  *
  * <p>The registry's storage is read directly from world state, so every validator reaches the same
  * verdict without running the EVM. The layout must match {@code GasExemptionRegistry.sol}:
