@@ -33,8 +33,10 @@ import org.junit.jupiter.api.Test;
 
 class GasExemptionPolicyTest {
 
-  private static final Address REGISTRY = Address.fromHexString("0x0000000000000000000000000000000000009999");
-  private static final Address SENDER = Address.fromHexString("0x1111111111111111111111111111111111111111");
+  private static final Address REGISTRY =
+      Address.fromHexString("0x0000000000000000000000000000000000009999");
+  private static final Address SENDER =
+      Address.fromHexString("0x1111111111111111111111111111111111111111");
   private static final Wei MIN_PRICE = Wei.of(1_000_000_000L);
 
   private final WorldView world = mock(WorldView.class);
@@ -54,7 +56,8 @@ class GasExemptionPolicyTest {
             .or(BigInteger.valueOf(7200L).shiftLeft(128));
     when(registry.getStorageValue(GasExemptionPolicy.DEFAULTS_SLOT))
         .thenReturn(UInt256.valueOf(defaults));
-    when(registry.getStorageValue(GasExemptionPolicy.exemptionSlot(SENDER))).thenReturn(UInt256.ZERO);
+    when(registry.getStorageValue(GasExemptionPolicy.exemptionSlot(SENDER)))
+        .thenReturn(UInt256.ZERO);
   }
 
   @Test

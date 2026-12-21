@@ -158,8 +158,9 @@ public final class GasExemptionPolicy {
    */
   public static UInt256 exemptionSlot(final Address account) {
     final Bytes key =
-        Bytes.concatenate(Bytes32.leftPad(account), Bytes32.leftPad(EXEMPTIONS_SLOT.toBytes()));
-    return UInt256.fromBytes(Hash.hash(key));
+        Bytes.concatenate(
+            Bytes32.leftPad(account.getBytes()), Bytes32.leftPad(EXEMPTIONS_SLOT.toBytes()));
+    return UInt256.fromBytes(Hash.hash(key).getBytes());
   }
 
   /**
