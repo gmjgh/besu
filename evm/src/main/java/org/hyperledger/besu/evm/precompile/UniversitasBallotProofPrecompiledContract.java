@@ -15,11 +15,13 @@
 package org.hyperledger.besu.evm.precompile;
 
 import org.hyperledger.besu.crypto.Hash;
+import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.io.ByteArrayOutputStream;
+import java.util.function.Function;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -37,14 +39,20 @@ import org.slf4j.LoggerFactory;
  * (crates/pqballot-stark in governrule_contracts), so the check is part of consensus and no ballot
  * without a valid proof can be counted.
  *
- * <p>Input: params (48 bytes) ++ election id (uint64, big-endian) ++ voter (20 bytes) ++ uint32 BE
- * public-key length ++ public key ++ uint32 BE ciphertext length ++ ciphertext ++ proof. Output: 32
- * bytes, 1 for a valid proof and 0 otherwise. Malformed input is an invalid proof, never an error,
- * so the result is the same on every node.
+ * <p>Input: params (48 bytes) ++ election id (uint64, big-endian) ++ voter (20 bytes) ++ number of
+ * public-key chunks (1 byte) ++ the chunk addresses (20 bytes each) ++ uint32 BE ciphertext length
+ * ++ ciphertext ++ proof. The public key is read from the chunks' code (BlobStore contracts: a
+ * leading zero byte, then the data), so it is never copied through the EVM. Output: 32 bytes, 1 for
+ * a valid proof and 0 otherwise. Malformed input is an invalid proof, never an error.
+ *
+ * <p>The native verifier accepts only the chain's fixed parameter set, keys built on its common
+ * reference string (so the matrix A stays in memory), 1 to 64 candidates and inputs of exactly the
+ * right size, and checks the proof's shape before the heavy work. That bounds the work of one call,
+ * which the gas price is measured against: about 0.1 s at n = 4096.
  *
  * <p>The verifier is native code loaded through JNA ({@code libpqballot_stark}). A node configured
- * with this precompile refuses to start without it, because a node that skipped the check would
- * accept blocks the others reject.
+ * with this precompile refuses to start without it, or with a build of another ABI version, because
+ * such a node would not validate blocks like the others.
  */
 public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompiledContract {
   private static final Logger LOG =
@@ -52,19 +60,35 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
   private static final String PRECOMPILE_NAME = "UNIVERSITAS_BALLOT_PROOF";
   private static final Bytes32 VALID = Bytes32.leftPad(Bytes.of(1));
   private static final Bytes32 INVALID = Bytes32.ZERO;
-  private static final int HEADER = 48 + 8 + 20;
+  private static final int HEADER = 48 + 8 + 20 + 1;
 
-  /** Gas: a fixed cost for the FRI verification plus a cost per input byte (hashing the proof). */
-  public static final long BASE_GAS = 3_000_000L;
+  /** The ABI version of libpqballot_stark this precompile was written for. */
+  public static final int EXPECTED_ABI_VERSION = 2;
 
-  /** Gas per byte of input. */
-  public static final long GAS_PER_BYTE = 4L;
+  /**
+   * Gas for one verification: about 0.1 s of one core at n = 4096 with A in memory, priced at
+   * roughly 60 million gas a second.
+   */
+  public static final long BASE_GAS = 6_000_000L;
 
-  /** Largest input accepted: a public key of up to 64 candidates at n = 4096 plus a proof. */
-  public static final int MAX_INPUT = 24 * 1024 * 1024;
+  /** Gas per byte of input (hashing the proof and the transcript). */
+  public static final long GAS_PER_BYTE = 8L;
+
+  /** Gas per public-key chunk read from state, as a cold EXTCODECOPY of a full chunk. */
+  public static final long GAS_PER_CHUNK = 5_000L;
+
+  /** Largest input accepted, and most key chunks. */
+  public static final int MAX_INPUT = 2 * 1024 * 1024;
+
+  /** Most public-key chunks. */
+  public static final int MAX_CHUNKS = 96;
 
   interface StarkLib extends Library {
-    Pointer stark_verify(
+    int stark_abi_version();
+
+    void stark_warm_chain();
+
+    Pointer stark_verify_chain(
         byte[] params,
         byte[] pk,
         long pkLen,
@@ -73,7 +97,8 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
         byte[] proof,
         long proofLen,
         long election,
-        byte[] voter);
+        byte[] voter,
+        int allowDev);
 
     void stark_free_result(Pointer result);
   }
@@ -83,17 +108,28 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
   private static final Cache<Bytes32, Boolean> RESULTS =
       Caffeine.newBuilder().maximumSize(4096).build();
 
+  private final boolean allowDevParameters;
+
   /**
-   * Loads the native verifier.
+   * Loads the native verifier and checks its ABI version.
    *
-   * @return true if it is available
+   * @return true if a matching build is available
    */
   public static synchronized boolean loadNative() {
     if (lib != null) {
       return true;
     }
     try {
-      lib = Native.load("pqballot_stark", StarkLib.class);
+      final StarkLib loaded = Native.load("pqballot_stark", StarkLib.class);
+      final int version = loaded.stark_abi_version();
+      if (version != EXPECTED_ABI_VERSION) {
+        LOG.error(
+            "libpqballot_stark has ABI version {}, this node expects {}",
+            version,
+            EXPECTED_ABI_VERSION);
+        return false;
+      }
+      lib = loaded;
       return true;
     } catch (UnsatisfiedLinkError | NoClassDefFoundError e) {
       LOG.warn(
@@ -108,80 +144,111 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
    * @param gasCalculator the gas calculator
    */
   public UniversitasBallotProofPrecompiledContract(final GasCalculator gasCalculator) {
+    this(gasCalculator, false);
+  }
+
+  /**
+   * Creates the precompile.
+   *
+   * @param gasCalculator the gas calculator
+   * @param allowDevParameters also accept the insecure n = 64 test parameters (tests only)
+   */
+  public UniversitasBallotProofPrecompiledContract(
+      final GasCalculator gasCalculator, final boolean allowDevParameters) {
     super(PRECOMPILE_NAME, gasCalculator);
     if (!loadNative()) {
       throw new IllegalStateException(
-          "the genesis enables the Universitas ballot-proof precompile, but libpqballot_stark is not on"
-              + " jna.library.path; this node would not validate blocks like the others");
+          "the genesis enables the Universitas ballot-proof precompile, but a libpqballot_stark of"
+              + " ABI version "
+              + EXPECTED_ABI_VERSION
+              + " is not on jna.library.path; this node would not validate blocks like the others");
     }
+    this.allowDevParameters = allowDevParameters;
+    lib.stark_warm_chain(); // expand the CRS matrix now, not while importing the first ballot
   }
 
   @Override
   public long gasRequirement(final Bytes input) {
-    return BASE_GAS + GAS_PER_BYTE * input.size();
+    final int chunks = input.size() > HEADER ? Byte.toUnsignedInt(input.get(HEADER - 1)) : 0;
+    return BASE_GAS + GAS_PER_BYTE * input.size() + GAS_PER_CHUNK * chunks;
   }
 
   @Override
   public PrecompileContractResult computePrecompile(
       final Bytes input, @NotNull final MessageFrame messageFrame) {
-    return PrecompileContractResult.success(verify(input) ? VALID : INVALID);
+    final boolean ok =
+        verify(
+            input,
+            address -> {
+              final Account account = messageFrame.getWorldUpdater().get(address);
+              return account == null ? Bytes.EMPTY : account.getCode();
+            },
+            allowDevParameters);
+    return PrecompileContractResult.success(ok ? VALID : INVALID);
   }
 
   /**
    * Checks one ballot proof.
    *
    * @param input the precompile input
+   * @param codeOf reads an account's code from the world state
+   * @param allowDev also accept the insecure test parameters
    * @return whether the proof is valid
    */
-  public static boolean verify(final Bytes input) {
-    if (input.size() < HEADER + 8 || input.size() > MAX_INPUT) {
+  public static boolean verify(
+      final Bytes input, final Function<Address, Bytes> codeOf, final boolean allowDev) {
+    if (lib == null || input.size() < HEADER + 4 || input.size() > MAX_INPUT) {
       return false;
     }
-    final Bytes32 key = Hash.keccak256(input);
-    final Boolean cached = RESULTS.getIfPresent(key);
+    final int chunks = Byte.toUnsignedInt(input.get(HEADER - 1));
+    final int afterChunks = HEADER + 20 * chunks;
+    if (chunks == 0 || chunks > MAX_CHUNKS || input.size() < afterChunks + 4) {
+      return false;
+    }
+    final ByteArrayOutputStream key = new ByteArrayOutputStream();
+    for (int i = 0; i < chunks; i++) {
+      final Bytes code = codeOf.apply(Address.wrap(input.slice(HEADER + 20 * i, 20)));
+      if (code.size() < 2 || code.get(0) != 0) {
+        return false; // not a BlobStore chunk
+      }
+      key.writeBytes(code.slice(1).toArrayUnsafe());
+    }
+    final byte[] pk = key.toByteArray();
+    final long ctLen = input.getInt(afterChunks) & 0xffffffffL;
+    final long rest = input.size() - (afterChunks + 4L);
+    if (ctLen == 0 || ctLen >= rest) {
+      return false;
+    }
+    final Bytes32 cacheKey = Hash.keccak256(Bytes.concatenate(input, Bytes.wrap(pk)));
+    final Boolean cached = RESULTS.getIfPresent(cacheKey);
     if (cached != null) {
       return cached;
     }
-    final boolean ok = verifyUncached(input.toArrayUnsafe());
-    RESULTS.put(key, ok);
-    return ok;
-  }
-
-  private static boolean verifyUncached(final byte[] in) {
-    final ByteBuffer b = ByteBuffer.wrap(in).order(ByteOrder.BIG_ENDIAN);
-    final byte[] params = new byte[48];
-    b.get(params);
-    final long election = b.getLong();
-    final byte[] voter = new byte[20];
-    b.get(voter);
-    final long pkLen = Integer.toUnsignedLong(b.getInt());
-    if (pkLen > b.remaining()) {
-      return false;
-    }
-    final byte[] pk = new byte[(int) pkLen];
-    b.get(pk);
-    if (b.remaining() < 4) {
-      return false;
-    }
-    final long ctLen = Integer.toUnsignedLong(b.getInt());
-    if (ctLen > b.remaining()) {
-      return false;
-    }
-    final byte[] ct = new byte[(int) ctLen];
-    b.get(ct);
-    final byte[] proof = new byte[b.remaining()];
-    b.get(proof);
-    if (pk.length == 0 || ct.length == 0 || proof.length == 0) {
-      return false;
-    }
+    final byte[] params = input.slice(0, 48).toArray();
+    final long election = input.getLong(48);
+    final byte[] voter = input.slice(56, 20).toArray();
+    final byte[] ct = input.slice(afterChunks + 4, (int) ctLen).toArray();
+    final byte[] proof = input.slice(afterChunks + 4 + (int) ctLen).toArray();
     final Pointer result =
-        lib.stark_verify(
-            params, pk, pk.length, ct, ct.length, proof, proof.length, election, voter);
+        lib.stark_verify_chain(
+            params,
+            pk,
+            pk.length,
+            ct,
+            ct.length,
+            proof,
+            proof.length,
+            election,
+            voter,
+            allowDev ? 1 : 0);
+    final boolean ok;
     try {
       // [u32 length LE][status byte: 0 = valid][message]
-      return result.getInt(0) >= 1 && result.getByte(4) == 0;
+      ok = result.getInt(0) >= 1 && result.getByte(4) == 0;
     } finally {
       lib.stark_free_result(result);
     }
+    RESULTS.put(cacheKey, ok);
+    return ok;
   }
 }

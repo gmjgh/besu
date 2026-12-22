@@ -283,6 +283,41 @@ fn alphas(p: &Params, pk_bytes: &[u8], h: &[Val], ciphertext: &[u8], election: u
 /// Weights per row for both alphas, in one pass over the rows of A (expanding A dominates the cost):
 /// v_i = sum_j M_ij alpha^j on the r rows, alpha^j on the error rows, Delta * alpha^(n+l) on the m rows.
 /// Also returns sum_j alpha^j c_j for each alpha.
+/// Seed of the public matrix A shared by every election of a parameter set (a common reference string, derived from a
+/// fixed label so nobody chose it). Keys made with it let a verifier keep A in memory, so checking a ballot does not
+/// expand n^2 values from SHAKE128 each time; the chain's verifier accepts only such keys.
+pub fn crs_seed(p: &Params) -> [u8; 32] {
+    let mut k = Keccak256::new();
+    Digest::update(&mut k, b"universitas-lwe-crs-v1");
+    Digest::update(&mut k, p.to_bytes());
+    k.finalize().into()
+}
+
+/// The CRS matrix A for one parameter set, expanded once and kept (128 MiB for n = 4096).
+fn crs_matrix(p: &Params) -> std::sync::Arc<Vec<u64>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Vec<([u8; 48], Arc<Vec<u64>>)>>> = OnceLock::new();
+    let key = p.to_bytes();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Some((_, m)) = cache.lock().unwrap().iter().find(|(k, _)| *k == key) {
+        return m.clone();
+    }
+    let seed = crs_seed(p);
+    let mut m = Vec::with_capacity(p.n * p.n);
+    let mut row = Vec::with_capacity(p.n);
+    for i in 0..p.n {
+        expand_row(&seed, i as u32, p, &mut row);
+        m.extend(row.iter().map(|&x| x as u64));
+    }
+    let m = Arc::new(m);
+    let mut c = cache.lock().unwrap();
+    if c.len() >= 2 {
+        c.remove(0);
+    }
+    c.push((key, m.clone()));
+    m
+}
+
 fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u128], c2: &[u128]) -> ([Vec<Val>; 2], [Val; 2]) {
     let (n, l) = (lay.n, lay.slots);
     let powers = |alpha: Val| {
@@ -296,14 +331,25 @@ fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u12
     };
     let pw = [powers(alphas[0]), powers(alphas[1])];
     let mut w = [vec![Val::ZERO; lay.height], vec![Val::ZERO; lay.height]];
+    let crs = if pk.seed.as_slice() == crs_seed(p).as_slice() { Some(crs_matrix(p)) } else { None };
     let mut row = Vec::with_capacity(n);
+    let mut row64 = vec![0u64; n];
     for i in 0..n {
-        expand_row(&pk.seed, i as u32, p, &mut row);
+        let r: &[u64] = match &crs {
+            Some(m) => &m[i * n..(i + 1) * n],
+            None => {
+                expand_row(&pk.seed, i as u32, p, &mut row);
+                for j in 0..n {
+                    row64[j] = row[j] as u64;
+                }
+                &row64
+            }
+        };
         for a in 0..2 {
             let pow = &pw[a];
             let mut acc = Val::ZERO;
             for j in 0..n {
-                acc += Val::new(row[j] as u64) * pow[j];
+                acc += Val::new(r[j]) * pow[j];
             }
             for s in 0..l {
                 acc += Val::new(pk.b[i * l + s] as u64) * pow[n + s];
@@ -484,6 +530,49 @@ fn public_values(sums: &[Val; 2], h: &[Val], voter: &[u8; 20], election: u64) ->
     pv.extend_from_slice(&voter_limbs(voter));
     pv.push(Val::new(election % (GOLDILOCKS as u64)));
     pv
+}
+
+/// The parameter set the chain accepts (lwe-regev-v1:n4096-goldilocks), and the insecure dev set for tests.
+pub const CHAIN_PARAMS: Params = Params { n: 4096, q: GOLDILOCKS, t: 1 << 20, eta_s: 1, eta_e: 21, flood_bits: 40 };
+pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s: 1, eta_e: 21, flood_bits: 40 };
+/// Most candidates (slots) a chain-checked ballot may have, and the largest proof accepted.
+pub const MAX_SLOTS: usize = 64;
+pub const MAX_PROOF_BYTES: usize = 1 << 20;
+/// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
+pub const ABI_VERSION: u32 = 2;
+
+/// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
+/// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
+/// proof's shape before doing the n^2 work, so a caller cannot make validators do unbounded or unpriced work.
+pub fn verify_ballot_chain(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8], election: u64, voter: &[u8; 20], allow_dev: bool) -> Result<(), String> {
+    std::panic::catch_unwind(|| {
+        let allowed = p.to_bytes() == CHAIN_PARAMS.to_bytes() || (allow_dev && p.to_bytes() == DEV_PARAMS.to_bytes());
+        if !allowed {
+            return Err("parameters not accepted on chain".to_string());
+        }
+        if proof.len() > MAX_PROOF_BYTES {
+            return Err("proof too large".into());
+        }
+        let pk = pqballot_wasm::try_decode_public_key(pk_bytes, p).ok_or("malformed public key")?;
+        if pk.slots == 0 || pk.slots > MAX_SLOTS {
+            return Err("number of candidates out of range".into());
+        }
+        if pk.seed.as_slice() != crs_seed(p).as_slice() {
+            return Err("public key does not use the common reference string".into());
+        }
+        // pack([u32 slots, elements]): 4-byte count, two 4-byte lengths, 4-byte slots, then the elements
+        if ciphertext.len() != 16 + (p.n + pk.slots) * p.k() {
+            return Err("ciphertext has the wrong length".into());
+        }
+        let env: Envelope = postcard::from_bytes(proof).map_err(|e| format!("bad proof encoding: {e}"))?;
+        let ov = &env.proof.opened_values;
+        let next_ok = ov.trace_next.as_ref().map_or(false, |t| t.len() == WIDTH);
+        if ov.trace_local.len() != WIDTH || !next_ok || ov.quotient_chunks.is_empty() || ov.quotient_chunks.len() > 16 || ov.quotient_chunks.iter().any(|c| c.len() > 64) {
+            return Err("proof has the wrong shape".into());
+        }
+        verify_ballot_inner(p, pk_bytes, ciphertext, proof, election, voter)
+    })
+    .unwrap_or_else(|_| Err("malformed key, ciphertext or proof".into()))
 }
 
 /// Checks a ballot's proof against the election's public key, the election id and the voter.
@@ -672,6 +761,26 @@ pub unsafe extern "C" fn stark_prove(params: *const u8, pk: *const u8, pk_len: u
     }))
 }
 
+/// Expands the chain's CRS matrix ahead of time (about 0.4 s and 128 MiB at n = 4096), so the first ballot a node
+/// checks costs no more than the others.
+#[no_mangle]
+pub extern "C" fn stark_warm_chain() {
+    let _ = crs_matrix(&CHAIN_PARAMS);
+}
+
+#[no_mangle]
+pub extern "C" fn stark_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+/// The chain's check (see `verify_ballot_chain`). allow_dev = 1 also accepts the insecure dev parameters (tests only).
+#[no_mangle]
+pub unsafe extern "C" fn stark_verify_chain(params: *const u8, pk: *const u8, pk_len: usize, ct: *const u8, ct_len: usize, proof: *const u8, proof_len: usize, election: u64, voter: *const u8, allow_dev: u32) -> *mut u8 {
+    let p = Params::from_bytes(slice(params, 48));
+    let voter: [u8; 20] = slice(voter, 20).try_into().unwrap();
+    result(verify_ballot_chain(&p, slice(pk, pk_len), slice(ct, ct_len), slice(proof, proof_len), election, &voter, allow_dev == 1).map(|_| Vec::new()))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn stark_verify(params: *const u8, pk: *const u8, pk_len: usize, ct: *const u8, ct_len: usize, proof: *const u8, proof_len: usize, election: u64, voter: *const u8) -> *mut u8 {
     let p = Params::from_bytes(slice(params, 48));
@@ -811,5 +920,41 @@ mod security {
         let (c, _, ldr) = report(4096, 8);
         assert!(c >= 128, "conjectured soundness {c}");
         assert!(ldr >= 100, "proven soundness {ldr}");
+    }
+}
+
+/// The chain's check refuses what the general verifier would spend unbounded work on.
+#[cfg(test)]
+mod chain_checks {
+    use super::*;
+    use pqballot_wasm::{keygen_random_len, keygen_share};
+
+    fn ballot(p: &Params, seed: &[u8], slots: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+        let mut rng = StdRng::seed_from_u64(5);
+        let mut r = vec![0u8; keygen_random_len(p, slots)];
+        rng.fill_bytes(&mut r);
+        let pk = keygen_share(p, seed, slots, &r).1;
+        let (ct, proof) = prove_ballot(p, &pk, Some(0), 3, &[2; 20], [8; 32]).unwrap();
+        (pk, ct, proof)
+    }
+
+    #[test]
+    fn only_fixed_parameters_crs_keys_and_exact_sizes() {
+        let p = DEV_PARAMS;
+        let (pk, ct, proof) = ballot(&p, &crs_seed(&p), 2);
+        verify_ballot_chain(&p, &pk, &ct, &proof, 3, &[2; 20], true).unwrap();
+        // dev parameters are refused unless explicitly allowed
+        assert!(verify_ballot_chain(&p, &pk, &ct, &proof, 3, &[2; 20], false).unwrap_err().contains("not accepted"));
+        // a key with its own seed: the proof is valid, but the chain refuses the key
+        let (pk2, ct2, proof2) = ballot(&p, &[1; 32], 2);
+        verify_ballot(&p, &pk2, &ct2, &proof2, 3, &[2; 20]).unwrap();
+        assert!(verify_ballot_chain(&p, &pk2, &ct2, &proof2, 3, &[2; 20], true).unwrap_err().contains("reference string"));
+        // other dimensions, zero candidates and wrong lengths are refused before any heavy work
+        let big = Params { n: 32768, ..p };
+        assert!(verify_ballot_chain(&big, &pk, &ct, &proof, 3, &[2; 20], true).is_err());
+        let zero_slots = pqballot_wasm::encode_public_key(&PublicKey { seed: crs_seed(&p).to_vec(), slots: 0, b: vec![] }, &p);
+        assert!(verify_ballot_chain(&p, &zero_slots, &ct, &proof, 3, &[2; 20], true).is_err());
+        assert!(verify_ballot_chain(&p, &pk, &ct[..ct.len() - 8], &proof, 3, &[2; 20], true).is_err());
+        assert!(verify_ballot_chain(&p, &pk, &ct, &vec![0u8; MAX_PROOF_BYTES + 1], 3, &[2; 20], true).is_err());
     }
 }

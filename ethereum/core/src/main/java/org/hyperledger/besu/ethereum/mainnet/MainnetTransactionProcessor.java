@@ -254,7 +254,7 @@ public class MainnetTransactionProcessor {
         return TransactionProcessingResult.invalid(validationResult);
       }
 
-      // Applied to real transactions only (block import, block building, transaction pool).
+      // Real transactions only (block import and block building; the pool does not run this).
       // RPC simulations such as eth_call allow contract senders and keep their zero gas price.
       if (gasExemptionPolicy.isPresent()
           && !transactionValidationParams.isAllowContractAddressAsSender()) {

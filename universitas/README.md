@@ -15,8 +15,7 @@ votes (see the governrule_contracts repository).
 - `config/.../GenesisConfigOptions` and `JsonGenesisConfigOptions`: the two genesis settings.
 - `ethereum/core/.../mainnet/GasExemptionPolicy`: reads the registry's storage directly from world state (no EVM call)
   and decides; also checks expiry and that the transaction's gas limit fits the sender's per-block quota.
-- `MainnetTransactionProcessor`: applies the rule to real transactions (block import, block building, transaction
-  pool), so a validator that includes an underpriced transaction from a non-exempt sender produces an invalid block.
+- `MainnetTransactionProcessor`: applies the rule to real transactions (block import and block building), so a validator that includes an underpriced transaction from a non-exempt sender produces an invalid block.
   RPC simulations (`eth_call`, `eth_estimateGas`) are not affected.
 - `ProtocolScheduleBuilder`/`ProtocolSpecBuilder`: wire the rule into every fork's protocol spec.
 
@@ -31,11 +30,22 @@ precompile checks the zero-knowledge STARK proof that an encrypted ballot is val
 noise, bound to the election and the voter. The `StarkBallotVerifier` contract in governrule_contracts calls it from
 `EncryptedElection.castBallot`, so an invalid ballot is refused by consensus, not only by the relayer.
 
-- `evm/.../precompile/UniversitasBallotProofPrecompiledContract`: parses the input and calls `stark_verify` in the
-  native library `libpqballot_stark` through JNA; malformed input is an invalid proof, never an error; results are
-  cached by input hash, since a validator checks the same ballot when it builds and when it imports a block.
-- Gas: 3,000,000 plus 4 per input byte. A proof takes about 0.5 s to check at n = 4096, so with a 30M gas limit and
-  2-second blocks at most about five ballots fit in a block (about 9,000 ballots an hour).
+- `evm/.../precompile/UniversitasBallotProofPrecompiledContract`: parses the input, reads the election's public key
+  from the BlobStore contracts named in it (world state, not calldata), and calls `stark_verify_chain` in the native
+  library `libpqballot_stark` through JNA. Malformed input is an invalid proof, never an error; results are cached by
+  input and key hash, since a validator checks the same ballot when it builds and when it imports a block.
+- The native check accepts only the chain's parameter set (n = 4096 over Goldilocks), keys built on its common
+  reference string, 1 to 64 candidates and inputs of exactly the right size, and checks the proof's shape before the
+  heavy work. So one call costs about 0.1 s at most (the CRS matrix A stays in memory; it is expanded when the node
+  starts). An earlier version took the parameters from the caller, which let anyone make every validator work for
+  minutes on one call (found by review).
+- Gas: 6,000,000 plus 8 per input byte plus 5,000 per key chunk, about 60 million gas per second of verification.
+  A proven ballot transaction needs about 20 to 25 million gas in all (most of it the 300 KiB proof as calldata), so
+  the example genesis raises the block gas limit to 100 million: about four ballots per 2-second block, roughly
+  7,000 an hour, with about 0.4 s of verification per block.
+- The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million).
+- The library's ABI version is checked when the node starts; a different version stops the node.
+- The precompile is active from genesis: add the key only when creating a chain, never to a running one.
 - `universitas/native/`: the Rust verifier, copied from governrule_contracts (`sync-native.sh`, `SOURCE_COMMIT`).
   Every validator must run the same build, because the verifier is part of the consensus rules. A node whose genesis
   enables the precompile refuses to start without the library.

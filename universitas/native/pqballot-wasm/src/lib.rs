@@ -201,6 +201,32 @@ pub fn decode_public_key(bytes: &[u8], p: &Params) -> PublicKey {
     PublicKey { seed: parts[0].to_vec(), slots, b: from_bytes(parts[2], p.n * slots, p) }
 }
 
+/// Like `decode_public_key`, but returns None for any malformed or wrongly sized key instead of panicking.
+pub fn try_decode_public_key(bytes: &[u8], p: &Params) -> Option<PublicKey> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let count = u32::from_be_bytes(bytes[0..4].try_into().ok()?) as usize;
+    if count != 3 {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(3);
+    let mut off = 4;
+    for _ in 0..3 {
+        let len = u32::from_be_bytes(bytes.get(off..off + 4)?.try_into().ok()?) as usize;
+        parts.push(bytes.get(off + 4..off + 4 + len)?);
+        off += 4 + len;
+    }
+    if off != bytes.len() || parts[1].len() != 4 {
+        return None;
+    }
+    let slots = u32::from_be_bytes(parts[1].try_into().ok()?) as usize;
+    if slots > 1 << 16 || parts[2].len() != p.n.checked_mul(slots)?.checked_mul(p.k())? {
+        return None;
+    }
+    Some(PublicKey { seed: parts[0].to_vec(), slots, b: from_bytes(parts[2], p.n * slots, p) })
+}
+
 pub fn encode_public_key(pk: &PublicKey, p: &Params) -> Vec<u8> {
     pack(&[&pk.seed, &(pk.slots as u32).to_be_bytes(), &to_bytes(&pk.b, p)])
 }
