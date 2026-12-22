@@ -4,9 +4,9 @@ on:
     branches: ["universitas/**"]
   workflow_dispatch:
 jobs:
-  gas-exemption:
+  universitas:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -14,7 +14,22 @@ jobs:
           distribution: temurin
           java-version: 25
       - uses: gradle/actions/setup-gradle@v4
-      - name: Compile and run the gas-exemption tests
-        run: ./gradlew :ethereum:core:test --tests '*GasExemptionPolicyTest' --console=plain
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the native ballot-proof verifier
+        run: |
+          cargo build --release --locked --lib --manifest-path universitas/native/pqballot-stark/Cargo.toml
+          cargo test --release --locked --manifest-path universitas/native/pqballot-stark/Cargo.toml
+          echo "NATIVE_DIR=$PWD/universitas/native/pqballot-stark/target/release" >> "$GITHUB_ENV"
+      - name: Gas-exemption and ballot-proof precompile tests
+        env:
+          LD_LIBRARY_PATH: ${{ env.NATIVE_DIR }}
+          JAVA_TOOL_OPTIONS: -Djna.library.path=${{ env.NATIVE_DIR }}
+        run: |
+          ./gradlew :ethereum:core:test --tests '*GasExemptionPolicyTest' --console=plain
+          ./gradlew :evm:test --tests '*UniversitasBallotProofPrecompiledContractTest' --console=plain
+      - name: The precompile tests must have run, not been skipped
+        run: |
+          f=$(ls evm/build/test-results/test/TEST-*UniversitasBallotProof*.xml)
+          grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f" && grep -q 'errors="0"' "$f"
       - name: Spotless (formatting)
-        run: ./gradlew :ethereum:core:spotlessCheck :config:spotlessCheck --console=plain
+        run: ./gradlew :ethereum:core:spotlessCheck :config:spotlessCheck :evm:spotlessCheck --console=plain

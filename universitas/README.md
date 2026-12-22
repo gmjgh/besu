@@ -26,6 +26,22 @@ The storage layout the client reads is pinned by a test in governrule_contracts 
 Not done yet: accumulated per-block and per-epoch quotas, and rejecting non-exempt zero-price transactions on entry to
 the transaction pool (today they are dropped when a block is built).
 
+**Ballot-proof precompile.** At the address in the genesis key `ballotproofprecompile` (`0xBA11` in the example), a
+precompile checks the zero-knowledge STARK proof that an encrypted ballot is valid: one candidate or a blank, small
+noise, bound to the election and the voter. The `StarkBallotVerifier` contract in governrule_contracts calls it from
+`EncryptedElection.castBallot`, so an invalid ballot is refused by consensus, not only by the relayer.
+
+- `evm/.../precompile/UniversitasBallotProofPrecompiledContract`: parses the input and calls `stark_verify` in the
+  native library `libpqballot_stark` through JNA; malformed input is an invalid proof, never an error; results are
+  cached by input hash, since a validator checks the same ballot when it builds and when it imports a block.
+- Gas: 3,000,000 plus 4 per input byte. A proof takes about 0.5 s to check at n = 4096, so with a 30M gas limit and
+  2-second blocks at most about five ballots fit in a block (about 9,000 ballots an hour).
+- `universitas/native/`: the Rust verifier, copied from governrule_contracts (`sync-native.sh`, `SOURCE_COMMIT`).
+  Every validator must run the same build, because the verifier is part of the consensus rules. A node whose genesis
+  enables the precompile refuses to start without the library.
+- `universitas/Dockerfile`: the fork's image plus the library, with `BESU_OPTS=-Djna.library.path=/opt/besu/native`.
+- Test: `UniversitasBallotProofPrecompiledContractTest`, against a vector made by `ballot-proof-vector`.
+
 ## Build
 
 Needs JDK 25.

@@ -2,10 +2,13 @@
 # Four-validator Universitas devnet in Docker.
 #   1. Build this fork's image:   ./gradlew distDocker   (tags hyperledger/besu:<version> and :develop)
 #   2. Run:                       BESU_IMAGE=hyperledger/besu:develop universitas/devnet.sh
-# Without the fork image you can try the upstream image, but the gas-exemption rule is then not enforced.
+# The script adds the native ballot-proof verifier to that image (universitas/Dockerfile). The upstream image
+# does not work: it knows neither the gas-exemption rule nor the ballot-proof precompile.
 set -euo pipefail
 cd "$(dirname "$0")"
-IMAGE="${BESU_IMAGE:-hyperledger/besu:develop}"
+BASE_IMAGE="${BESU_IMAGE:-hyperledger/besu:develop}"
+IMAGE=universitas/besu:devnet
+docker build -t "$IMAGE" --build-arg BESU_IMAGE="$BASE_IMAGE" -f Dockerfile .
 OUT=networkFiles
 
 if [[ ! -d "$OUT" ]]; then

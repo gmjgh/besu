@@ -1,0 +1,19 @@
+[package]
+name = "pqballot-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Fast LWE ballot encryption for Universitas, compiled to WebAssembly. Same formats as @universitas/pqballot."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sha3 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

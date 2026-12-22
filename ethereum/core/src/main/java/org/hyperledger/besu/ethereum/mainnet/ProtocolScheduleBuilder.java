@@ -246,6 +246,7 @@ public class ProtocolScheduleBuilder {
       final Function<ProtocolSpecBuilder, ProtocolSpecBuilder> modifier) {
     definition.badBlocksManager(badBlockManager);
     definition.gasExemptionPolicy(GasExemptionPolicy.fromConfig(config));
+    definition.ballotProofPrecompile(config.getBallotProofPrecompileAddress());
 
     return modifier.apply(definition).build(protocolSchedule);
   }

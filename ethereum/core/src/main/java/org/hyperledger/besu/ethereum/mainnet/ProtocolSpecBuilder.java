@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.mainnet;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import org.hyperledger.besu.config.BlobSchedule;
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.HardforkId;
 import org.hyperledger.besu.ethereum.BlockValidator;
 import org.hyperledger.besu.ethereum.GasLimitCalculator;
@@ -36,6 +37,7 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration.WorldUpdaterMode;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.UniversitasBallotProofPrecompiledContract;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 
@@ -71,6 +73,7 @@ public class ProtocolSpecBuilder {
       messageCallProcessorBuilder;
   private TransactionProcessorBuilder transactionProcessorBuilder;
   private Optional<GasExemptionPolicy> gasExemptionPolicy = Optional.empty();
+  private Optional<Address> ballotProofPrecompile = Optional.empty();
 
   private BlockProcessorBuilder blockProcessorBuilder;
   private BlockValidatorBuilder blockValidatorBuilder;
@@ -206,6 +209,11 @@ public class ProtocolSpecBuilder {
 
   public ProtocolSpecBuilder gasExemptionPolicy(final Optional<GasExemptionPolicy> policy) {
     this.gasExemptionPolicy = policy;
+    return this;
+  }
+
+  public ProtocolSpecBuilder ballotProofPrecompile(final Optional<Address> address) {
+    this.ballotProofPrecompile = address;
     return this;
   }
 
@@ -393,6 +401,10 @@ public class ProtocolSpecBuilder {
         contractCreationProcessorBuilder.apply(evm);
     final PrecompileContractRegistry precompileContractRegistry =
         precompileContractRegistryBuilder.apply(precompiledContractConfiguration);
+    ballotProofPrecompile.ifPresent(
+        address ->
+            precompileContractRegistry.put(
+                address, new UniversitasBallotProofPrecompiledContract(gasCalculator)));
     final MessageCallProcessor messageCallProcessor =
         messageCallProcessorBuilder.apply(evm, precompileContractRegistry);
     final MainnetTransactionProcessor transactionProcessor =

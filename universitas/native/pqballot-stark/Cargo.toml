@@ -1,0 +1,42 @@
+[package]
+name = "pqballot-stark"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-knowledge STARK proof that a Universitas LWE ballot is valid (one candidate, small randomness and noise)."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pqballot-wasm = { path = "../pqballot-wasm" }
+sha3 = "0.10"
+p3-air = "0.8"
+p3-challenger = "0.8"
+p3-commit = "0.8"
+p3-dft = "0.8"
+p3-field = "0.8"
+p3-fri = "0.8"
+p3-goldilocks = "0.8"
+p3-keccak = "0.8"
+p3-matrix = "0.8"
+p3-merkle-tree = "0.8"
+p3-symmetric = "0.8"
+p3-uni-stark = "0.8"
+p3-security = "0.8"
+rand = { version = "0.10", default-features = false, features = ["std_rng"] }
+postcard = { version = "1", features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+
+[[bin]]
+name = "ballot-proof-bench"
+path = "src/bench.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[[bin]]
+name = "ballot-proof-vector"
+path = "src/vector.rs"

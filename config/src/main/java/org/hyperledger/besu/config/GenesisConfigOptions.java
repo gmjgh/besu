@@ -461,6 +461,16 @@ public interface GenesisConfigOptions {
   }
 
   /**
+   * Universitas: address of the ballot-proof precompile, which verifies the zero-knowledge proof of an encrypted
+   * ballot. Every validator then needs the native verifier library.
+   *
+   * @return the precompile address, if enabled
+   */
+  default Optional<Address> getBallotProofPrecompileAddress() {
+    return Optional.empty();
+  }
+
+  /**
    * The deposit contract address that should be in the logger field in Receipt of Deposit
    * transaction
    *

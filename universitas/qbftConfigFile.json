@@ -11,6 +11,7 @@
       "contractSizeLimit": 49152,
       "gasexemptionregistry": "0x0000000000000000000000000000000000e7e000",
       "gasexemptionmingasprice": "0x3b9aca00",
+      "ballotproofprecompile": "0x000000000000000000000000000000000000ba11",
       "qbft": {
         "blockperiodseconds": 2,
         "epochlength": 30000,
