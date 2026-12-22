@@ -29,8 +29,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * Checks the precompile against a vector made by crates/pqballot-stark ({@code ballot-proof-vector}, dev
- * parameters). Runs only where libpqballot_stark is on jna.library.path, as in the universitas CI job.
+ * Checks the precompile against a vector made by crates/pqballot-stark ({@code
+ * ballot-proof-vector}, dev parameters). Runs only where libpqballot_stark is on jna.library.path,
+ * as in the universitas CI job.
  */
 class UniversitasBallotProofPrecompiledContractTest {
   private static byte[] params;
@@ -61,8 +62,7 @@ class UniversitasBallotProofPrecompiledContractTest {
   private static Bytes input(
       final long electionId, final byte[] voterBytes, final byte[] ct, final byte[] proofBytes) {
     final ByteBuffer b =
-        ByteBuffer.allocate(
-            48 + 8 + 20 + 4 + publicKey.length + 4 + ct.length + proofBytes.length);
+        ByteBuffer.allocate(48 + 8 + 20 + 4 + publicKey.length + 4 + ct.length + proofBytes.length);
     b.put(params).putLong(electionId).put(voterBytes);
     b.putInt(publicKey.length).put(publicKey).putInt(ct.length).put(ct).put(proofBytes);
     return Bytes.wrap(b.array());

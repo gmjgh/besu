@@ -33,16 +33,18 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Universitas: verifies the zero-knowledge proof that an encrypted ballot is valid (crates/pqballot-stark in
- * governrule_contracts), so the check is part of consensus and no ballot without a valid proof can be counted.
+ * Universitas: verifies the zero-knowledge proof that an encrypted ballot is valid
+ * (crates/pqballot-stark in governrule_contracts), so the check is part of consensus and no ballot
+ * without a valid proof can be counted.
  *
- * <p>Input: params (48 bytes) ++ election id (uint64, big-endian) ++ voter (20 bytes) ++ uint32 BE public-key length ++
- * public key ++ uint32 BE ciphertext length ++ ciphertext ++ proof. Output: 32 bytes, 1 for a valid proof and 0
- * otherwise. Malformed input is an invalid proof, never an error, so the result is the same on every node.
+ * <p>Input: params (48 bytes) ++ election id (uint64, big-endian) ++ voter (20 bytes) ++ uint32 BE
+ * public-key length ++ public key ++ uint32 BE ciphertext length ++ ciphertext ++ proof. Output: 32
+ * bytes, 1 for a valid proof and 0 otherwise. Malformed input is an invalid proof, never an error,
+ * so the result is the same on every node.
  *
- * <p>The verifier is native code loaded through JNA ({@code libpqballot_stark}). A node configured with this
- * precompile refuses to start without it, because a node that skipped the check would accept blocks the others
- * reject.
+ * <p>The verifier is native code loaded through JNA ({@code libpqballot_stark}). A node configured
+ * with this precompile refuses to start without it, because a node that skipped the check would
+ * accept blocks the others reject.
  */
 public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompiledContract {
   private static final Logger LOG =
@@ -94,7 +96,8 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
       lib = Native.load("pqballot_stark", StarkLib.class);
       return true;
     } catch (UnsatisfiedLinkError | NoClassDefFoundError e) {
-      LOG.warn("Universitas ballot-proof verifier (libpqballot_stark) not found: {}", e.getMessage());
+      LOG.warn(
+          "Universitas ballot-proof verifier (libpqballot_stark) not found: {}", e.getMessage());
       return false;
     }
   }
