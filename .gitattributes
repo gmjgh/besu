@@ -19,3 +19,4 @@
 *.woff2 binary
 *.era1 binary
 goss-linux-amd64 binary
+*.bin binary
