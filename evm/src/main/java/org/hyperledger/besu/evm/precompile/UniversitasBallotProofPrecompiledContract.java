@@ -48,7 +48,7 @@ import org.slf4j.LoggerFactory;
  * <p>The native verifier accepts only the chain's fixed parameter set, keys built on its common
  * reference string (so the matrix A stays in memory), 1 to 64 candidates and inputs of exactly the
  * right size, and checks the proof's shape before the heavy work. That bounds the work of one call,
- * which the gas price is measured against: about 0.1 s at n = 4096.
+ * which the gas price is measured against: about 0.15 s at n = 4096.
  *
  * <p>The verifier is native code loaded through JNA ({@code libpqballot_stark}). A node configured
  * with this precompile refuses to start without it, or with a build of another ABI version, because
@@ -63,13 +63,13 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
   private static final int HEADER = 48 + 8 + 20 + 1;
 
   /** The ABI version of libpqballot_stark this precompile was written for. */
-  public static final int EXPECTED_ABI_VERSION = 2;
+  public static final int EXPECTED_ABI_VERSION = 3;
 
   /**
-   * Gas for one verification: about 0.1 s of one core at n = 4096 with A in memory, priced at
+   * Gas for one verification: about 0.15 s of one core at n = 4096 with A in memory, priced at
    * roughly 60 million gas a second.
    */
-  public static final long BASE_GAS = 6_000_000L;
+  public static final long BASE_GAS = 9_000_000L;
 
   /** Gas per byte of input (hashing the proof and the transcript). */
   public static final long GAS_PER_BYTE = 8L;

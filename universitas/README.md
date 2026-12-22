@@ -36,13 +36,13 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
   input and key hash, since a validator checks the same ballot when it builds and when it imports a block.
 - The native check accepts only the chain's parameter set (n = 4096 over Goldilocks), keys built on its common
   reference string, 1 to 64 candidates and inputs of exactly the right size, and checks the proof's shape before the
-  heavy work. So one call costs about 0.1 s at most (the CRS matrix A stays in memory; it is expanded when the node
+  heavy work. So one call costs about 0.15 s at most (the CRS matrix A stays in memory; it is expanded when the node
   starts). An earlier version took the parameters from the caller, which let anyone make every validator work for
   minutes on one call (found by review).
-- Gas: 6,000,000 plus 8 per input byte plus 5,000 per key chunk, about 60 million gas per second of verification.
-  A proven ballot transaction needs about 20 to 25 million gas in all (most of it the 300 KiB proof as calldata), so
-  the example genesis raises the block gas limit to 100 million: about four ballots per 2-second block, roughly
-  7,000 an hour, with about 0.4 s of verification per block.
+- Gas: 9,000,000 plus 8 per input byte plus 5,000 per key chunk, about 60 million gas per second of verification.
+  A proven ballot transaction needs about 25 to 28 million gas in all (most of it the 300 KiB proof as calldata), so
+  the example genesis raises the block gas limit to 100 million: about three ballots per 2-second block, roughly
+  5,000 an hour, with about 0.45 s of verification per block.
 - The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million).
 - The library's ABI version is checked when the node starts; a different version stops the node.
 - The precompile is active from genesis: add the key only when creating a chain, never to a running one.

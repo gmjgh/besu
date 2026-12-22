@@ -11,7 +11,7 @@
 //! linear combination instead: with `alpha` derived from the ballot, `sum_j alpha^j c_j` must equal
 //! `sum_i r_i v_i + sum_j alpha^j x_j`, where `v_i = sum_j M_ij alpha^j` is computed by prover and verifier from
 //! the public matrix `M = [A | B]` and `x = [e1 | e2 + Delta m]`. A wrong ciphertext passes for at most
-//! (n + slots) of the field's 2^64 values of alpha, and two independent alphas are checked.
+//! (n + slots) of the field's 2^64 values of alpha, and three independent alphas are checked (about 2^-156 together).
 //!
 //! `alpha` must not be chosen after the witness, so the witness is first bound by a lattice (Ajtai) commitment
 //! `h = G u` with a public random G and the short vector `u = (r, e1, e2, m, rho)`; `rho` is fresh short randomness
@@ -99,24 +99,25 @@ const P_IS_R: usize = 0;
 const P_IS_E: usize = 1;
 const P_IS_M: usize = 2;
 const P_IS_RHO: usize = 3;
-const P_W1: usize = 4;
-const P_W2: usize = 5;
-const P_G: usize = 6;
+/// Independent challenges for the ciphertext check: each catches a false ciphertext except with probability about
+/// (n + K) / 2^64, so three give about 2^-156, above the 128-bit level of the rest of the proof.
+pub const NUM_ALPHAS: usize = 3;
+const P_W: usize = 4; // NUM_ALPHAS weight columns
+const P_G: usize = P_W + NUM_ALPHAS;
+const NUM_PERIODIC: usize = P_G + COMMIT_ROWS;
 
 /// Main (secret) columns.
 const C_U: usize = 0;
 const C_SIGN: usize = 1;
 const C_BITS: usize = 2; // 6 magnitude bits
 const C_MSUM: usize = C_BITS + MAX_MAG_BITS;
-const C_S1: usize = C_MSUM + 1;
-const C_S2: usize = C_S1 + 1;
-const C_H: usize = C_S2 + 1;
+const C_S: usize = C_MSUM + 1; // NUM_ALPHAS running sums
+const C_H: usize = C_S + NUM_ALPHAS;
 const WIDTH: usize = C_H + COMMIT_ROWS;
 
-/// Public values: the two combined ciphertext checks, the commitment, the voter (3 limbs) and the election.
-const PV_C1: usize = 0;
-const PV_C2: usize = 1;
-const PV_H: usize = 2;
+/// Public values: the combined ciphertext checks, the commitment, the voter (3 limbs) and the election.
+const PV_C: usize = 0;
+const PV_H: usize = NUM_ALPHAS;
 const PV_VOTER: usize = PV_H + COMMIT_ROWS;
 const PV_ELECTION: usize = PV_VOTER + 3;
 const NUM_PV: usize = PV_ELECTION + 1;
@@ -176,7 +177,7 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for BallotAir {
 
         // exclusive running sums: T_next = T + u * weight
         let sums: Vec<(usize, AB::Expr)> = std::iter::once((C_MSUM, is_m))
-            .chain([(C_S1, per[P_W1].clone()), (C_S2, per[P_W2].clone())])
+            .chain((0..NUM_ALPHAS).map(|a| (C_S + a, per[P_W + a].clone())))
             .chain((0..COMMIT_ROWS).map(|k| (C_H + k, per[P_G + k].clone())))
             .collect();
         for (col, weight) in &sums {
@@ -189,8 +190,9 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for BallotAir {
         let mut last = builder.when_last_row();
         let msum: AB::Expr = local[C_MSUM].into();
         last.assert_zero(msum.clone() * (msum - AB::Expr::ONE)); // at most one candidate
-        last.assert_eq(local[C_S1], pv[PV_C1].clone());
-        last.assert_eq(local[C_S2], pv[PV_C2].clone());
+        for a in 0..NUM_ALPHAS {
+            last.assert_eq(local[C_S + a], pv[PV_C + a].clone());
+        }
         for k in 0..COMMIT_ROWS {
             last.assert_eq(local[C_H + k], pv[PV_H + k].clone());
         }
@@ -259,12 +261,12 @@ fn voter_limbs(voter: &[u8; 20]) -> [Val; 3] {
     [0, 1, 2].map(|i| Val::new(u64::from_be_bytes(w[i * 8..i * 8 + 8].try_into().unwrap())))
 }
 
-/// The two challenges, bound to the commitment, the ciphertext, the election and the voter.
-fn alphas(p: &Params, pk_bytes: &[u8], h: &[Val], ciphertext: &[u8], election: u64, voter: &[u8; 20]) -> [Val; 2] {
+/// The NUM_ALPHAS challenges, bound to the commitment, the ciphertext, the election and the voter.
+fn alphas(p: &Params, pk_bytes: &[u8], h: &[Val], ciphertext: &[u8], election: u64, voter: &[u8; 20]) -> [Val; NUM_ALPHAS] {
     let pk_hash = Keccak256::digest(pk_bytes);
-    [1u8, 2].map(|a| {
+    [1u8, 2, 3].map(|a| {
         let mut k = Keccak256::new();
-        Digest::update(&mut k, b"universitas-ballot-alpha-v2");
+        Digest::update(&mut k, b"universitas-ballot-alpha-v3");
         Digest::update(&mut k, [a]);
         Digest::update(&mut k, p.to_bytes());
         Digest::update(&mut k, pk_hash);
@@ -318,7 +320,7 @@ fn crs_matrix(p: &Params) -> std::sync::Arc<Vec<u64>> {
     m
 }
 
-fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u128], c2: &[u128]) -> ([Vec<Val>; 2], [Val; 2]) {
+fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; NUM_ALPHAS], c1: &[u128], c2: &[u128]) -> ([Vec<Val>; NUM_ALPHAS], [Val; NUM_ALPHAS]) {
     let (n, l) = (lay.n, lay.slots);
     let powers = |alpha: Val| {
         let mut pow = Vec::with_capacity(n + l);
@@ -329,8 +331,8 @@ fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u12
         }
         pow
     };
-    let pw = [powers(alphas[0]), powers(alphas[1])];
-    let mut w = [vec![Val::ZERO; lay.height], vec![Val::ZERO; lay.height]];
+    let pw = alphas.map(powers);
+    let mut w: [Vec<Val>; NUM_ALPHAS] = std::array::from_fn(|_| vec![Val::ZERO; lay.height]);
     let crs = if pk.seed.as_slice() == crs_seed(p).as_slice() { Some(crs_matrix(p)) } else { None };
     let mut row = Vec::with_capacity(n);
     let mut row64 = vec![0u64; n];
@@ -345,7 +347,7 @@ fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u12
                 &row64
             }
         };
-        for a in 0..2 {
+        for a in 0..NUM_ALPHAS {
             let pow = &pw[a];
             let mut acc = Val::ZERO;
             for j in 0..n {
@@ -358,8 +360,8 @@ fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; 2], c1: &[u12
         }
     }
     let delta = Val::new((GOLDILOCKS / p.t) as u64);
-    let mut sums = [Val::ZERO; 2];
-    for a in 0..2 {
+    let mut sums = [Val::ZERO; NUM_ALPHAS];
+    for a in 0..NUM_ALPHAS {
         let pow = &pw[a];
         for j in 0..n {
             w[a][lay.e1() + j] = pow[j];
@@ -378,18 +380,18 @@ fn selector(height: usize, range: std::ops::Range<usize>) -> Vec<Val> {
     (0..height).map(|i| if range.contains(&i) { Val::ONE } else { Val::ZERO }).collect()
 }
 
-fn build_air(p: &Params, pk: &PublicKey, lay: &Layout, a: [Val; 2], c1: &[u128], c2: &[u128]) -> (BallotAir, [Val; 2]) {
-    let ([w1, w2], [s1, s2]) = weights(p, pk, lay, a, c1, c2);
+fn build_air(p: &Params, pk: &PublicKey, lay: &Layout, a: [Val; NUM_ALPHAS], c1: &[u128], c2: &[u128]) -> (BallotAir, [Val; NUM_ALPHAS]) {
+    let (w, sums) = weights(p, pk, lay, a, c1, c2);
     let mut periodic = vec![
         selector(lay.height, 0..lay.n),
         selector(lay.height, lay.e1()..lay.m()),
         selector(lay.height, lay.m()..lay.rho()),
         selector(lay.height, lay.rho()..lay.rho() + RHO_LEN),
-        w1,
-        w2,
     ];
+    periodic.extend(w);
     periodic.extend(commitment_matrix(lay.height));
-    (BallotAir { periodic }, [s1, s2])
+    debug_assert_eq!(periodic.len(), NUM_PERIODIC);
+    (BallotAir { periodic }, sums)
 }
 
 fn to_field(v: i32) -> Val {
@@ -486,7 +488,7 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
 
     // the trace
     let mut values = Val::zero_vec(lay.height * WIDTH);
-    let mut t = vec![Val::ZERO; 3 + COMMIT_ROWS];
+    let mut t = vec![Val::ZERO; 1 + NUM_ALPHAS + COMMIT_ROWS];
     for i in 0..lay.height {
         let row = &mut values[i * WIDTH..(i + 1) * WIDTH];
         let ui = u[i];
@@ -497,17 +499,19 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
             row[C_BITS + k] = Val::new(((mag >> k) & 1) as u64);
         }
         row[C_MSUM] = t[0];
-        row[C_S1] = t[1];
-        row[C_S2] = t[2];
+        for a in 0..NUM_ALPHAS {
+            row[C_S + a] = t[1 + a];
+        }
         for k in 0..COMMIT_ROWS {
-            row[C_H + k] = t[3 + k];
+            row[C_H + k] = t[1 + NUM_ALPHAS + k];
         }
         let uf = to_field(ui);
         t[0] += uf * air.periodic[P_IS_M][i];
-        t[1] += uf * air.periodic[P_W1][i];
-        t[2] += uf * air.periodic[P_W2][i];
+        for a in 0..NUM_ALPHAS {
+            t[1 + a] += uf * air.periodic[P_W + a][i];
+        }
         for k in 0..COMMIT_ROWS {
-            t[3 + k] += uf * air.periodic[P_G + k][i];
+            t[1 + NUM_ALPHAS + k] += uf * air.periodic[P_G + k][i];
         }
     }
     debug_assert_eq!(t[1], sums[0]);
@@ -524,8 +528,8 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
     Ok((ciphertext, bytes))
 }
 
-fn public_values(sums: &[Val; 2], h: &[Val], voter: &[u8; 20], election: u64) -> Vec<Val> {
-    let mut pv = vec![sums[0], sums[1]];
+fn public_values(sums: &[Val; NUM_ALPHAS], h: &[Val], voter: &[u8; 20], election: u64) -> Vec<Val> {
+    let mut pv = sums.to_vec();
     pv.extend_from_slice(h);
     pv.extend_from_slice(&voter_limbs(voter));
     pv.push(Val::new(election % (GOLDILOCKS as u64)));
@@ -539,7 +543,7 @@ pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s:
 pub const MAX_SLOTS: usize = 64;
 pub const MAX_PROOF_BYTES: usize = 1 << 20;
 /// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
 /// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
@@ -839,7 +843,7 @@ mod adversarial {
         let (air, sums) = build_air(&p, &pk, &lay, a, &c1, &c2);
         let big = COPIES * hgt;
         let mut values = Val::zero_vec(big * WIDTH);
-        let mut t = vec![Val::ZERO; 3 + COMMIT_ROWS];
+        let mut t = vec![Val::ZERO; 1 + NUM_ALPHAS + COMMIT_ROWS];
         for i in 0..big {
             let pi = i % hgt;
             let rowv = &mut values[i * WIDTH..(i + 1) * WIDTH];
@@ -848,16 +852,15 @@ mod adversarial {
             rowv[C_SIGN] = if ui < 0 { Val::ONE } else { Val::ZERO };
             let mag = ui.unsigned_abs();
             for k in 0..MAX_MAG_BITS { rowv[C_BITS + k] = Val::new(((mag >> k) & 1) as u64); }
-            rowv[C_MSUM] = t[0]; rowv[C_S1] = t[1]; rowv[C_S2] = t[2];
-            for k in 0..COMMIT_ROWS { rowv[C_H + k] = t[3 + k]; }
+            rowv[C_MSUM] = t[0];
+            for a in 0..NUM_ALPHAS { rowv[C_S + a] = t[1 + a]; }
+            for k in 0..COMMIT_ROWS { rowv[C_H + k] = t[1 + NUM_ALPHAS + k]; }
             let uf = to_field(ui);
             t[0] += uf * air.periodic[P_IS_M][pi];
-            t[1] += uf * air.periodic[P_W1][pi];
-            t[2] += uf * air.periodic[P_W2][pi];
-            for k in 0..COMMIT_ROWS { t[3 + k] += uf * air.periodic[P_G + k][pi]; }
+            for a in 0..NUM_ALPHAS { t[1 + a] += uf * air.periodic[P_W + a][pi]; }
+            for k in 0..COMMIT_ROWS { t[1 + NUM_ALPHAS + k] += uf * air.periodic[P_G + k][pi]; }
         }
-        assert_eq!(t[1], sums[0]);
-        assert_eq!(t[2], sums[1]);
+        for a in 0..NUM_ALPHAS { assert_eq!(t[1 + a], sums[a]); }
         let trace = RowMajorMatrix::new(values, WIDTH);
         let pv = public_values(&sums, &h, &[0xab; 20], 7);
         let proof = prove(&config([1; 32], [2; 32]), &air, trace, &pv).unwrap();
@@ -900,9 +903,9 @@ mod security {
 
     pub fn report_with(n: usize, slots: usize, log_blowup: usize, num_queries: usize, query_pow: usize) -> (usize, usize, usize) {
         let lay = Layout::new(n, slots);
-        let air = BallotAir { periodic: (0..(6 + COMMIT_ROWS)).map(|_| vec![Val::ONE; lay.height]).collect() };
+        let air = BallotAir { periodic: (0..NUM_PERIODIC).map(|_| vec![Val::ONE; lay.height]).collect() };
         let fri = FriRegime { log_blowup, num_queries, log_final_poly_len: 0, max_log_arity: 3, commit_pow_bits: 0, query_pow_bits: query_pow };
-        let layout = AirLayout { main_width: WIDTH, num_public_values: NUM_PV, num_periodic_columns: 6 + COMMIT_ROWS, ..Default::default() };
+        let layout = AirLayout { main_width: WIDTH, num_public_values: NUM_PV, num_periodic_columns: NUM_PERIODIC, ..Default::default() };
         let dom = TwoAdicMultiplicativeCoset::new(Val::ONE, lay.height.trailing_zeros() as usize).unwrap();
         let params = StarkSecurityParams::from_air::<Val, Challenge, _>(fri, &air, layout, dom, 64 * 5, 128, 2, OpeningShape::hiding(NUM_RANDOM_CODEWORDS), p3_security::grinding::GrindingSites { batch_combination: 10, ..p3_security::grinding::GrindingSites::NONE });
         let db = lay.height.trailing_zeros() as usize + 1;
