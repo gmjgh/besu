@@ -1,4 +1,7 @@
 # Started by universitas/devnet.sh, which sets IMAGE and BOOTNODE.
+# The JSON-RPC ports listen on this computer only, without CORS and without the QBFT API: anyone who could reach
+# the QBFT API of the validators (a web page in a browser on this computer included) could vote validators in or out.
+# Vote validators with `docker compose exec nodeN` and a node-local call, or by the ValidatorRegistry contract.
 x-besu: &besu
   image: ${IMAGE}
   restart: unless-stopped
@@ -10,9 +13,8 @@ x-besu: &besu
     --p2p-port=30303
     --rpc-http-enabled
     --rpc-http-host=0.0.0.0
-    --rpc-http-api=ETH,NET,WEB3,QBFT,TXPOOL
-    --rpc-http-cors-origins=*
-    --host-allowlist=*
+    --rpc-http-api=ETH,NET,WEB3,TXPOOL
+    --host-allowlist=localhost,127.0.0.1
     --min-gas-price=0
     --tx-pool-enable-balance-check=false
     --sync-min-peers=1
@@ -22,25 +24,25 @@ services:
     <<: *besu
     command: >
       --data-path=/data --genesis-file=/genesis.json --p2p-port=30303
-      --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-api=ETH,NET,WEB3,QBFT,TXPOOL
-      --rpc-http-cors-origins=* --host-allowlist=* --min-gas-price=0 --tx-pool-enable-balance-check=false
+      --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-api=ETH,NET,WEB3,TXPOOL
+      --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false
     volumes: ["./nodes/node1/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
-    ports: ["8545:8545"]
+    ports: ["127.0.0.1:8545:8545"]
     networks: { universitas: { ipv4_address: 172.28.0.11 } }
   node2:
     <<: *besu
     volumes: ["./nodes/node2/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
-    ports: ["8546:8545"]
+    ports: ["127.0.0.1:8546:8545"]
     networks: { universitas: { ipv4_address: 172.28.0.12 } }
   node3:
     <<: *besu
     volumes: ["./nodes/node3/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
-    ports: ["8547:8545"]
+    ports: ["127.0.0.1:8547:8545"]
     networks: { universitas: { ipv4_address: 172.28.0.13 } }
   node4:
     <<: *besu
     volumes: ["./nodes/node4/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
-    ports: ["8548:8545"]
+    ports: ["127.0.0.1:8548:8545"]
     networks: { universitas: { ipv4_address: 172.28.0.14 } }
 
 networks:

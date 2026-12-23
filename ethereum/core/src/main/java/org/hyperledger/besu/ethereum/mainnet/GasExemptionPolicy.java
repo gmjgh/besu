@@ -65,13 +65,21 @@ public final class GasExemptionPolicy {
    * Builds the policy from the genesis file, when both settings are present.
    *
    * @param config genesis options
-   * @return the policy, or empty when the rule is not enabled
+   * @return the policy, or empty when neither setting is present
+   * @throws IllegalArgumentException when only one of the two settings is present
    */
   public static Optional<GasExemptionPolicy> fromConfig(final GenesisConfigOptions config) {
     final Optional<Address> registry = config.getGasExemptionRegistryAddress();
     final Optional<Wei> minPrice = config.getGasExemptionMinGasPrice();
-    if (registry.isEmpty() || minPrice.isEmpty()) {
+    if (registry.isEmpty() && minPrice.isEmpty()) {
       return Optional.empty();
+    }
+    if (registry.isEmpty() || minPrice.isEmpty()) {
+      // one setting without the other would silently switch the rule off and make zero-price
+      // transactions free
+      // for everyone, so the node refuses to start
+      throw new IllegalArgumentException(
+          "gasexemptionregistry and gasexemptionmingasprice must be set together in the genesis config");
     }
     return Optional.of(new GasExemptionPolicy(registry.get(), minPrice.get()));
   }

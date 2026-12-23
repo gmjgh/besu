@@ -15,9 +15,11 @@
 package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import org.hyperledger.besu.config.GenesisConfigOptions;
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
@@ -26,6 +28,7 @@ import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.worldstate.WorldView;
 
 import java.math.BigInteger;
+import java.util.Optional;
 
 import org.apache.tuweni.units.bigints.UInt256;
 import org.junit.jupiter.api.BeforeEach;
@@ -117,5 +120,24 @@ class GasExemptionPolicyTest {
             .or(BigInteger.valueOf(validUntil).shiftLeft(136));
     when(registry.getStorageValue(GasExemptionPolicy.exemptionSlot(SENDER)))
         .thenReturn(UInt256.valueOf(packed));
+  }
+
+  @Test
+  void oneSettingWithoutTheOtherRefusesToStart() {
+    final GenesisConfigOptions both = mock(GenesisConfigOptions.class);
+    when(both.getGasExemptionRegistryAddress()).thenReturn(Optional.of(REGISTRY));
+    when(both.getGasExemptionMinGasPrice()).thenReturn(Optional.of(Wei.of(1)));
+    assertThat(GasExemptionPolicy.fromConfig(both)).isPresent();
+
+    final GenesisConfigOptions neither = mock(GenesisConfigOptions.class);
+    when(neither.getGasExemptionRegistryAddress()).thenReturn(Optional.empty());
+    when(neither.getGasExemptionMinGasPrice()).thenReturn(Optional.empty());
+    assertThat(GasExemptionPolicy.fromConfig(neither)).isEmpty();
+
+    final GenesisConfigOptions onlyRegistry = mock(GenesisConfigOptions.class);
+    when(onlyRegistry.getGasExemptionRegistryAddress()).thenReturn(Optional.of(REGISTRY));
+    when(onlyRegistry.getGasExemptionMinGasPrice()).thenReturn(Optional.empty());
+    assertThatThrownBy(() -> GasExemptionPolicy.fromConfig(onlyRegistry))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }

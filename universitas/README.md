@@ -85,9 +85,12 @@ build/install/besu/bin/besu operator generate-blockchain-config \
 Copy `universitas/networkFiles/genesis.json` and one key per node, then start each node with QBFT, for example:
 
 ```bash
-besu --data-path=node1 --genesis-file=genesis.json --rpc-http-enabled --rpc-http-api=ETH,NET,QBFT,WEB3,TXPOOL \
-  --host-allowlist="*" --rpc-http-cors-origins="all" --min-gas-price=0 --tx-pool-enable-balance-check=false
+besu --data-path=node1 --genesis-file=genesis.json --rpc-http-enabled --rpc-http-api=ETH,NET,WEB3,TXPOOL \
+  --rpc-http-host=127.0.0.1 --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false
 ```
+
+Keep the QBFT API off public interfaces: whoever can call `qbft_proposeValidatorVote` on enough validators changes
+the validator set. Enable it only on a node-local interface when an operator needs it.
 
 `--min-gas-price=0` on every node lets exempt zero-price transactions into the pool; the consensus rule above still
 rejects everyone else's.
