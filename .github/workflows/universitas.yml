@@ -27,6 +27,9 @@ jobs:
         run: |
           ./gradlew :ethereum:core:test --tests '*GasExemptionPolicyTest' --console=plain
           ./gradlew :evm:test --tests '*UniversitasBallotProofPrecompiledContractTest' --console=plain
+      - name: Show failed precompile test output
+        if: failure()
+        run: grep -h -A6 "<failure" evm/build/test-results/test/TEST-*Universitas*.xml || true
       - name: The precompile tests must have run, not been skipped
         run: |
           f=$(ls evm/build/test-results/test/TEST-*UniversitasBallotProof*.xml)
