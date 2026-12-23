@@ -21,6 +21,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Function;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -109,7 +110,7 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
 
   private static volatile StarkLib lib;
 
-  private static final Cache<Bytes32, Boolean> RESULTS =
+  private static final Cache<Bytes32, String> RESULTS =
       Caffeine.newBuilder().maximumSize(4096).build();
 
   private final boolean allowDevParameters;
@@ -201,19 +202,35 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
    */
   public static boolean verify(
       final Bytes input, final Function<Address, Bytes> codeOf, final boolean allowDev) {
-    if (lib == null || input.size() < HEADER + 4 || input.size() > MAX_INPUT) {
-      return false;
+    return check(input, codeOf, allowDev) == null;
+  }
+
+  /**
+   * Checks one ballot proof and says why it was refused.
+   *
+   * @param input the precompile input
+   * @param codeOf reads an account's code from the world state
+   * @param allowDev also accept the insecure test parameters
+   * @return null when the proof is valid, otherwise the reason
+   */
+  public static String check(
+      final Bytes input, final Function<Address, Bytes> codeOf, final boolean allowDev) {
+    if (lib == null) {
+      return "native verifier not loaded";
+    }
+    if (input.size() < HEADER + 4 || input.size() > MAX_INPUT) {
+      return "input size";
     }
     final int chunks = Byte.toUnsignedInt(input.get(HEADER - 1));
     final int afterChunks = HEADER + 20 * chunks;
     if (chunks == 0 || chunks > MAX_CHUNKS || input.size() < afterChunks + 4) {
-      return false;
+      return "chunk count";
     }
     final ByteArrayOutputStream key = new ByteArrayOutputStream();
     for (int i = 0; i < chunks; i++) {
       final Bytes code = codeOf.apply(Address.wrap(input.slice(HEADER + 20 * i, 20)));
       if (code.size() < 2 || code.get(0) != 0) {
-        return false; // not a BlobStore chunk
+        return "not a BlobStore chunk";
       }
       key.writeBytes(code.slice(1).toArrayUnsafe());
     }
@@ -221,12 +238,12 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
     final long ctLen = input.getInt(afterChunks) & 0xffffffffL;
     final long rest = input.size() - (afterChunks + 4L);
     if (ctLen == 0 || ctLen >= rest) {
-      return false;
+      return "ciphertext length";
     }
     final Bytes32 cacheKey = Hash.keccak256(Bytes.concatenate(input, Bytes.wrap(pk)));
-    final Boolean cached = RESULTS.getIfPresent(cacheKey);
+    final String cached = RESULTS.getIfPresent(cacheKey);
     if (cached != null) {
-      return cached;
+      return cached.isEmpty() ? null : cached;
     }
     final byte[] params = input.slice(0, 48).toArray();
     final long election = input.getLong(48);
@@ -245,14 +262,23 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
             election,
             voter,
             allowDev ? 1 : 0);
-    final boolean ok;
+    final String reason;
     try {
       // [u32 length LE][status byte: 0 = valid][message]
-      ok = result.getInt(0) >= 1 && result.getByte(4) == 0;
+      final int len = result.getInt(0);
+      if (len >= 1 && result.getByte(4) == 0) {
+        reason = "";
+      } else if (len >= 1) {
+        final String message =
+            new String(result.getByteArray(5, Math.min(len - 1, 512)), StandardCharsets.UTF_8);
+        reason = message.isEmpty() ? "invalid" : message;
+      } else {
+        reason = "empty result";
+      }
     } finally {
       lib.stark_free_result(result);
     }
-    RESULTS.put(cacheKey, ok);
-    return ok;
+    RESULTS.put(cacheKey, reason);
+    return reason.isEmpty() ? null : reason;
   }
 }

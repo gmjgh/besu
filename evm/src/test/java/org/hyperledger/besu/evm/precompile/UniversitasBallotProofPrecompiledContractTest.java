@@ -101,10 +101,15 @@ class UniversitasBallotProofPrecompiledContractTest {
   @Test
   void acceptsTheValidProofAndRejectsChangedInputs() {
     assumeTrue(UniversitasBallotProofPrecompiledContract.loadNative(), "native verifier not built");
+    assertThat(params).hasSize(48);
+    assertThat(publicKey).hasSize(1076);
+    assertThat(ciphertext).hasSize(544);
+    assertThat(proof).hasSize(281913);
+    assertThat(election).isEqualTo(7L);
     assertThat(
-            UniversitasBallotProofPrecompiledContract.verify(
+            UniversitasBallotProofPrecompiledContract.check(
                 good(), UniversitasBallotProofPrecompiledContractTest::code, true))
-        .isTrue();
+        .isNull();
 
     final byte[] otherVoter = voter.clone();
     otherVoter[0] ^= 1;
