@@ -240,7 +240,10 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
     if (ctLen == 0 || ctLen >= rest) {
       return "ciphertext length";
     }
-    final Bytes32 cacheKey = Hash.keccak256(Bytes.concatenate(input, Bytes.wrap(pk)));
+    // the key covers everything the answer depends on, including whether dev parameters are
+    // accepted
+    final Bytes32 cacheKey =
+        Hash.keccak256(Bytes.concatenate(Bytes.of(allowDev ? 1 : 0), input, Bytes.wrap(pk)));
     final String cached = RESULTS.getIfPresent(cacheKey);
     if (cached != null) {
       return cached.isEmpty() ? null : cached;
