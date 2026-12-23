@@ -54,8 +54,8 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
   attacker who pays for whole blocks of junk proofs of the right shape makes validators spend about 1.5 s per block;
   a lower gas limit, or a parallel verifier, would give more headroom.
 - The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million gas
-  per block and 2,000 million per 7,200-block epoch, about 70 ballots an hour on average; raise the relayer's own
-  quota for an election).
+  per block and 2,000 million per 7,200-block epoch of about 4 hours, so only about 80 proven ballots per epoch;
+  give the relayer its own, larger quota for an election).
 - The library's ABI version is checked when the node starts; a different version stops the node.
 - The precompile is active from genesis: add the key only when creating a chain, never to a running one.
 - `universitas/native/`: the Rust verifier, copied from governrule_contracts (`sync-native.sh`, `SOURCE_COMMIT`).
