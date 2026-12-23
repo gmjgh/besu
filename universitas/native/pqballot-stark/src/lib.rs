@@ -55,8 +55,9 @@ pub type Config = StarkConfig<Pcs, Challenge, Challenger>;
 
 pub const GOLDILOCKS: u128 = 0xFFFF_FFFF_0000_0001;
 /// Rows of the commitment matrix G: h has COMMIT_ROWS * 64 bits. Binding rests on SIS/ISIS with COMMIT_ROWS (plus
-/// two alpha) equations over Goldilocks and witness entries up to 31. 32 rows gave only about 2^90 (core-SVP
-/// estimate); 64 rows push the lattice dimension needed for an attack well past 128 bits (spec, section 13.2).
+/// three alpha) equations over Goldilocks and witness entries up to 31. 32 rows gave only about 2^90 (core-SVP
+/// estimate); a rough core-SVP estimate for 64 rows is about 2^146 classical and 2^132 quantum, which still needs
+/// the lattice estimator (spec, section 13.2).
 pub const COMMIT_ROWS: usize = 64;
 /// Length of the commitment randomness rho (ternary, CBD(1)). For the leftover hash lemma what counts is its
 /// collision entropy, -log2(1/16 + 1/4 + 1/16) = 1.415 bits per entry: 4096 * 1.415 = 5796 > 64 * 64 + 2 * 128 = 4352.
@@ -421,6 +422,14 @@ fn check_params(p: &Params) -> Result<(), String> {
     if p.eta_s != 1 || p.eta_e > 31 {
         return Err("ballot proofs need ternary secrets and errors below 32".into());
     }
+    // bounds on the work a caller can ask for: the general check is reachable with caller-chosen parameters
+    // (n is quadratic in the CRS expansion), and t = 0 would divide by zero
+    if p.n == 0 || p.n > 8192 || !p.n.is_power_of_two() {
+        return Err("ballot proofs need n a power of two up to 8192".into());
+    }
+    if p.t < 2 || p.t > 1 << 20 || p.flood_bits > 60 {
+        return Err("ballot proofs need 2 <= t <= 2^20 and flood bits up to 60".into());
+    }
     Ok(())
 }
 
@@ -595,7 +604,7 @@ pub fn verify_ballot(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8
 
 fn verify_ballot_inner(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8], election: u64, voter: &[u8; 20]) -> Result<(), String> {
     check_params(p)?;
-    if pk_bytes.len() > 64 << 20 || ciphertext.len() > 16 << 20 || proof.len() > 16 << 20 {
+    if pk_bytes.len() > 64 << 20 || ciphertext.len() > 16 << 20 || proof.len() > MAX_PROOF_BYTES {
         return Err("input too large".into());
     }
     let env: Envelope = postcard::from_bytes(proof).map_err(|e| format!("bad proof encoding: {e}"))?;
@@ -606,7 +615,7 @@ fn verify_ballot_inner(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[
     // allocation aborts the whole process (the Besu node) where catch_unwind cannot help
     let pk = pqballot_wasm::try_decode_public_key(pk_bytes, p).ok_or("malformed public key")?;
     let (c1, c2) = pqballot_wasm::try_decode_ciphertext(ciphertext, p).ok_or("malformed ciphertext")?;
-    if pk.slots == 0 || c2.len() != pk.slots {
+    if pk.slots == 0 || pk.slots > MAX_SLOTS || c2.len() != pk.slots {
         return Err("ciphertext and key disagree on the number of candidates".into());
     }
     let lay = Layout::new(p.n, pk.slots);
@@ -695,10 +704,10 @@ mod tests {
         rng.fill_bytes(&mut r);
         let (secret, pk) = keygen_share(&p, &seed, 2, &r);
         let (ct, _) = prove_ballot(&p, &pk, Some(1), 1, &VOTER, [5; 32]).unwrap();
-        let sum = pqballot_wasm::tally_add(&p, None, &ct, 1000);
+        let sum = pqballot_wasm::tally_add(&p, None, &ct, 1000).unwrap();
         let mut fr = vec![0u8; pqballot_wasm::partial_random_len(2)];
         rng.fill_bytes(&mut fr);
-        let d = pqballot_wasm::partial_decrypt(&p, &secret, &sum, &fr);
+        let d = pqballot_wasm::partial_decrypt(&p, &secret, &sum, &fr).unwrap();
         let (_, c2) = decode_ciphertext(&sum, &p);
         let k = p.k();
         let totals: Vec<u128> = (0..2)

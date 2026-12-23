@@ -362,20 +362,27 @@ pub fn encrypt(p: &Params, pk: &PublicKey, m: &[u128], random: &[u8]) -> Vec<u8>
 }
 
 /// acc + w * ct, with acc empty for the first ballot. w < 2^20 keeps every product below 2^127.
-pub fn tally_add(p: &Params, acc: Option<&[u8]>, ct: &[u8], w: u128) -> Vec<u8> {
-    let (c1, c2) = decode_ciphertext(ct, p);
-    let scale = |v: &u128| v.checked_mul(w).expect("weight too large for this modulus") % p.q;
+/// None when either input does not decode, their sizes differ or the weight is too large: a tally must be able to
+/// skip a malformed ballot instead of stopping.
+pub fn tally_add(p: &Params, acc: Option<&[u8]>, ct: &[u8], w: u128) -> Option<Vec<u8>> {
+    let (c1, c2) = try_decode_ciphertext(ct, p)?;
+    if c2.is_empty() {
+        return None;
+    }
     let (mut a1, mut a2): (Vec<u128>, Vec<u128>) = match acc {
         None => (vec![0; c1.len()], vec![0; c2.len()]),
-        Some(bytes) => decode_ciphertext(bytes, p),
+        Some(bytes) => try_decode_ciphertext(bytes, p)?,
     };
+    if a1.len() != c1.len() || a2.len() != c2.len() {
+        return None;
+    }
     for (x, v) in a1.iter_mut().zip(c1.iter()) {
-        *x = (*x + scale(v)) % p.q;
+        *x = (*x + v.checked_mul(w)? % p.q) % p.q;
     }
     for (x, v) in a2.iter_mut().zip(c2.iter()) {
-        *x = (*x + scale(v)) % p.q;
+        *x = (*x + v.checked_mul(w)? % p.q) % p.q;
     }
-    encode_ciphertext(&a1, &a2, p)
+    Some(encode_ciphertext(&a1, &a2, p))
 }
 
 pub fn partial_random_len(_slots: usize) -> usize {
@@ -413,11 +420,21 @@ pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec
     out
 }
 
-pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> Vec<u8> {
-    let parts = unpack(secret);
-    let slots = u32::from_be_bytes(parts[1].try_into().unwrap()) as usize;
+/// None when the secret or the ciphertext does not decode or their slot counts differ.
+pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> Option<Vec<u8>> {
+    let parts = try_unpack(secret)?;
+    if parts.len() != 3 || parts[1].len() != 4 {
+        return None;
+    }
+    let slots = u32::from_be_bytes(parts[1].try_into().ok()?) as usize;
+    if slots == 0 || parts[2].len() != p.n.checked_mul(slots)? {
+        return None;
+    }
     let s: Vec<i32> = parts[2].iter().map(|&x| x as i8 as i32).collect();
-    let (c1, _) = decode_ciphertext(ct, p);
+    let (c1, c2) = try_decode_ciphertext(ct, p)?;
+    if c2.len() != slots {
+        return None;
+    }
     let flood = flood_samples(random, slots, p.flood_bits, p.q);
     let mut out = Vec::with_capacity(slots);
     for l in 0..slots {
@@ -427,7 +444,7 @@ pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> V
         }
         out.push(acc);
     }
-    to_bytes(&out, p)
+    Some(to_bytes(&out, p))
 }
 
 // ---------------------------------------------------------------- C ABI for WebAssembly
@@ -487,7 +504,10 @@ pub unsafe extern "C" fn wasm_keygen(params: *const u8, seed: *const u8, slots: 
 #[no_mangle]
 pub unsafe extern "C" fn wasm_encrypt(params: *const u8, pk: *const u8, pk_len: usize, m: *const u8, slots: u32, rnd: *const u8, rnd_len: usize) -> *mut u8 {
     let p = Params::from_bytes(slice(params, 48));
-    let pk = decode_public_key(slice(pk, pk_len), &p);
+    let Some(pk) = try_decode_public_key(slice(pk, pk_len), &p) else { return result(Vec::new()) };
+    if pk.slots != slots as usize || rnd_len != encrypt_random_len(&p, slots as usize) {
+        return result(Vec::new());
+    }
     let mb = slice(m, slots as usize * 4);
     let m: Vec<u128> = (0..slots as usize).map(|i| u32::from_le_bytes(mb[i * 4..i * 4 + 4].try_into().unwrap()) as u128).collect();
     result(encrypt(&p, &pk, &m, slice(rnd, rnd_len)))
@@ -497,13 +517,14 @@ pub unsafe extern "C" fn wasm_encrypt(params: *const u8, pk: *const u8, pk_len: 
 pub unsafe extern "C" fn wasm_tally_add(params: *const u8, acc: *const u8, acc_len: usize, ct: *const u8, ct_len: usize, weight: u32) -> *mut u8 {
     let p = Params::from_bytes(slice(params, 48));
     let acc = if acc_len == 0 { None } else { Some(slice(acc, acc_len)) };
-    result(tally_add(&p, acc, slice(ct, ct_len), weight as u128))
+    // an empty result means the ballot was refused (malformed or the wrong size)
+    result(tally_add(&p, acc, slice(ct, ct_len), weight as u128).unwrap_or_default())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn wasm_partial_decrypt(params: *const u8, secret: *const u8, secret_len: usize, ct: *const u8, ct_len: usize, rnd: *const u8, rnd_len: usize) -> *mut u8 {
     let p = Params::from_bytes(slice(params, 48));
-    result(partial_decrypt(&p, slice(secret, secret_len), slice(ct, ct_len), slice(rnd, rnd_len)))
+    result(partial_decrypt(&p, slice(secret, secret_len), slice(ct, ct_len), slice(rnd, rnd_len)).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -539,13 +560,13 @@ mod tests {
             let mut m = vec![0u128; slots];
             m[*c] = 1;
             let ct = encrypt(&p, &pk, &m, &rnd(encrypt_random_len(&p, slots), 50 + i as u8));
-            acc = Some(tally_add(&p, acc.as_deref(), &ct, *w));
+            acc = Some(tally_add(&p, acc.as_deref(), &ct, *w).unwrap());
         }
         let sum = acc.unwrap();
         let partials: Vec<Vec<u128>> = shares
             .iter()
             .enumerate()
-            .map(|(i, s)| from_bytes(&partial_decrypt(&p, &s.0, &sum, &rnd(partial_random_len(slots), 90 + i as u8)), slots, &p))
+            .map(|(i, s)| from_bytes(&partial_decrypt(&p, &s.0, &sum, &rnd(partial_random_len(slots), 90 + i as u8)).unwrap(), slots, &p))
             .collect();
         let (_, c2) = decode_ciphertext(&sum, &p);
         let totals: Vec<u128> = (0..slots)
@@ -587,5 +608,40 @@ mod flood_tests {
         assert!(mean.abs() < sigma * 0.05, "mean {mean}");
         assert!((sd / sigma - 1.0).abs() < 0.05, "sd {sd} vs sigma {sigma}");
         assert!(signed.iter().all(|x| x.abs() <= (1u64 << 40) as f64));
+    }
+}
+
+#[cfg(test)]
+mod malformed_tests {
+    use super::*;
+
+    #[test]
+    fn tally_and_decryption_refuse_malformed_inputs() {
+        let p = Params { n: 64, q: 2305843009211596801, t: 1 << 20, eta_s: 1, eta_e: 2, flood_bits: 30 };
+        let (secret, pk_bytes) = keygen_share(&p, &[7u8; 32], 2, &vec![5u8; keygen_random_len(&p, 2)]);
+        let pk = decode_public_key(&pk_bytes, &p);
+        let ct = encrypt(&p, &pk, &[1, 0], &vec![9u8; encrypt_random_len(&p, 2)]);
+        let sum = tally_add(&p, None, &ct, 3).unwrap();
+        assert!(partial_decrypt(&p, &secret, &sum, &[1u8; 32]).is_some());
+
+        let mut huge = ct.clone();
+        huge[0..4].copy_from_slice(&[0xff; 4]);
+        assert!(tally_add(&p, None, &huge, 1).is_none());
+        assert!(tally_add(&p, Some(&sum), &huge, 1).is_none());
+        assert!(tally_add(&p, None, b"garbage", 1).is_none());
+        assert!(tally_add(&p, None, &[], 1).is_none());
+        // a ballot with another slot count does not mix into the sum
+        let pk3 = decode_public_key(&keygen_share(&p, &[7u8; 32], 3, &vec![5u8; keygen_random_len(&p, 3)]).1, &p);
+        let ct3 = encrypt(&p, &pk3, &[1, 0, 0], &vec![9u8; encrypt_random_len(&p, 3)]);
+        assert!(tally_add(&p, Some(&sum), &ct3, 1).is_none());
+        // an element not below q
+        let mut big = ct.clone();
+        let len = big.len();
+        big[len - 8..].copy_from_slice(&[0xff; 8]);
+        assert!(tally_add(&p, None, &big, 1).is_none());
+        assert!(tally_add(&p, None, &ct, u128::MAX).is_none());
+        assert!(partial_decrypt(&p, &secret, &huge, &[1u8; 32]).is_none());
+        assert!(partial_decrypt(&p, &secret, &ct3, &[1u8; 32]).is_none());
+        assert!(partial_decrypt(&p, b"not a secret", &sum, &[1u8; 32]).is_none());
     }
 }

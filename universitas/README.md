@@ -41,9 +41,9 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
   untrusted length: an earlier version could be made to request 64 GiB and abort the node (found by review). An earlier version took the parameters from the caller, which let anyone make every validator work for
   minutes on one call (found by review).
 - Gas: 9,000,000 plus 8 per input byte plus 60,000 per key chunk (which also covers the per-candidate work), about
-  60 million gas per second of verification. A proven ballot transaction needs about 25 million gas with 2
-  candidates: about 14 million for the precompile, 5 million of calldata (EIP-7623's floor is lower and does not
-  apply) and the rest for execution and logs. The example genesis uses a 100 million gas limit: about three ballots
+  60 million gas per second of verification. A proven ballot transaction with 2 candidates uses about 19 million
+  gas (the relayer asks for a limit of about 25 million): about 12 million for the precompile, 5 million of
+  calldata (EIP-7623's floor is lower and does not apply) and the rest for execution and logs. The example genesis uses a 100 million gas limit: about three ballots
   per 2-second block, roughly 5,000 an hour, with about 0.45 s of verification per block. In the worst case an
   attacker who pays for whole blocks of junk proofs of the right shape makes validators spend about 1.5 s per block;
   a lower gas limit, or a parallel verifier, would give more headroom.

@@ -2,7 +2,8 @@
 
 Copies of `crates/pqballot-wasm` and `crates/pqballot-stark` from governrule_contracts (branch
 `feat/universitas-platform`). The ballot-proof precompile loads `libpqballot_stark` through JNA and calls
-`stark_verify`, the same code that voters' browsers and the API use, so every validator gives the same verdict.
+`stark_verify_chain`, the same check that the API's relayer and the tally use (compiled to WebAssembly there), so
+every validator gives the same verdict.
 
 Every validator must run the same build: a different verifier is a different consensus rule. Update both
 copies together with `universitas/sync-native.sh <path-to-governrule_contracts>` and record the source commit
