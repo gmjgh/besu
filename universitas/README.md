@@ -36,14 +36,19 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
   input and key hash, since a validator checks the same ballot when it builds and when it imports a block.
 - The native check accepts only the chain's parameter set (n = 4096 over Goldilocks), keys built on its common
   reference string, 1 to 64 candidates and inputs of exactly the right size, and checks the proof's shape before the
-  heavy work. So one call costs about 0.15 s at most (the CRS matrix A stays in memory; it is expanded when the node
-  starts). An earlier version took the parameters from the caller, which let anyone make every validator work for
+  heavy work. So one call is bounded: about 0.15 s with 2 to 8 candidates and about 0.2 s with 64 (one core, the CRS
+  matrix A in memory; it is expanded when the node starts). The native decoders never panic or allocate from an
+  untrusted length: an earlier version could be made to request 64 GiB and abort the node (found by review). An earlier version took the parameters from the caller, which let anyone make every validator work for
   minutes on one call (found by review).
-- Gas: 9,000,000 plus 8 per input byte plus 5,000 per key chunk, about 60 million gas per second of verification.
-  A proven ballot transaction needs about 25 to 28 million gas in all (most of it the 300 KiB proof as calldata), so
-  the example genesis raises the block gas limit to 100 million: about three ballots per 2-second block, roughly
-  5,000 an hour, with about 0.45 s of verification per block.
-- The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million).
+- Gas: 9,000,000 plus 8 per input byte plus 60,000 per key chunk (which also covers the per-candidate work), about
+  60 million gas per second of verification. A proven ballot transaction needs about 25 million gas with 2
+  candidates: about 14 million for the precompile, 5 million of calldata (EIP-7623's floor is lower and does not
+  apply) and the rest for execution and logs. The example genesis uses a 100 million gas limit: about three ballots
+  per 2-second block, roughly 5,000 an hour, with about 0.45 s of verification per block. In the worst case an
+  attacker who pays for whole blocks of junk proofs of the right shape makes validators spend about 1.5 s per block;
+  a lower gas limit, or a parallel verifier, would give more headroom.
+- The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million;
+  quotas are not yet accumulated across a block, so today the quota bounds each transaction).
 - The library's ABI version is checked when the node starts; a different version stops the node.
 - The precompile is active from genesis: add the key only when creating a chain, never to a running one.
 - `universitas/native/`: the Rust verifier, copied from governrule_contracts (`sync-native.sh`, `SOURCE_COMMIT`).
@@ -88,7 +93,9 @@ besu --data-path=node1 --genesis-file=genesis.json --rpc-http-enabled --rpc-http
 rejects everyone else's.
 
 The genesis file predeploys `GasExemptionRegistry` at `0x0000000000000000000000000000000000e7e000` with defaults of
-5,000,000 gas per block, 50,000,000 per epoch and a 7,200-block epoch. Its owner and the funded account use anvil's
+60,000,000 gas per block, 2,000,000,000 per epoch and a 7,200-block epoch. This is the only registry the client
+reads: governrule_contracts' deploy script uses it on chain 72028 (run it with the registry's owner key, then hand
+ownership to governance). Its owner and the funded account use anvil's
 well-known development key and are for a devnet only; replace both before any real deployment.
 
 ## Open questions

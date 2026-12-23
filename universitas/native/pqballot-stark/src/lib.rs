@@ -313,6 +313,9 @@ fn crs_matrix(p: &Params) -> std::sync::Arc<Vec<u64>> {
     }
     let m = Arc::new(m);
     let mut c = cache.lock().unwrap();
+    if let Some((_, existing)) = c.iter().find(|(k, _)| *k == key) {
+        return existing.clone(); // another thread expanded it meanwhile
+    }
     if c.len() >= 2 {
         c.remove(0);
     }
@@ -333,7 +336,11 @@ fn weights(p: &Params, pk: &PublicKey, lay: &Layout, alphas: [Val; NUM_ALPHAS], 
     };
     let pw = alphas.map(powers);
     let mut w: [Vec<Val>; NUM_ALPHAS] = std::array::from_fn(|_| vec![Val::ZERO; lay.height]);
-    let crs = if pk.seed.as_slice() == crs_seed(p).as_slice() { Some(crs_matrix(p)) } else { None };
+    let cached = cfg!(not(target_arch = "wasm32"))
+        && (p.to_bytes() == CHAIN_PARAMS.to_bytes() || p.to_bytes() == DEV_PARAMS.to_bytes())
+        && pk.seed.as_slice() == crs_seed(p).as_slice();
+    // only the native chain verifier keeps A in memory: a browser prover would hold 128 MiB for nothing
+    let crs = if cached { Some(crs_matrix(p)) } else { None };
     let mut row = Vec::with_capacity(n);
     let mut row64 = vec![0u64; n];
     for i in 0..n {
@@ -595,9 +602,11 @@ fn verify_ballot_inner(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[
     if env.version != 1 || env.commitment.len() != COMMIT_ROWS || env.commitment.iter().any(|&x| x as u128 >= GOLDILOCKS) {
         return Err("bad proof header".into());
     }
-    let pk = decode_public_key(pk_bytes, p);
-    let (c1, c2) = decode_ciphertext(ciphertext, p);
-    if c2.len() != pk.slots {
+    // decoders that never panic or allocate from an untrusted header: a WebAssembly trap leaks memory, and a huge
+    // allocation aborts the whole process (the Besu node) where catch_unwind cannot help
+    let pk = pqballot_wasm::try_decode_public_key(pk_bytes, p).ok_or("malformed public key")?;
+    let (c1, c2) = pqballot_wasm::try_decode_ciphertext(ciphertext, p).ok_or("malformed ciphertext")?;
+    if pk.slots == 0 || c2.len() != pk.slots {
         return Err("ciphertext and key disagree on the number of candidates".into());
     }
     let lay = Layout::new(p.n, pk.slots);
@@ -885,6 +894,19 @@ mod adversarial {
         assert!(verify_ballot(&p, &pk, &ct[..10], &proof, 1, &[1; 20]).is_err());
         assert!(verify_ballot(&p, &pk, &ct, &proof[..proof.len() / 2], 1, &[1; 20]).is_err());
         assert!(verify_ballot(&p, &pk, &ct, &[], 1, &[1; 20]).is_err());
+        // a header that claims 2^32 - 1 parts (once an attempt to allocate 64 GiB, which aborts the process)
+        let mut huge = ct.clone();
+        huge[0..4].copy_from_slice(&[0xff; 4]);
+        assert!(verify_ballot(&p, &pk, &huge, &proof, 1, &[1; 20]).is_err());
+        assert!(verify_ballot_chain(&p, &pk, &huge, &proof, 1, &[1; 20], true).is_err());
+        // an element not below q
+        let mut big = ct.clone();
+        let len = big.len();
+        big[len - 8..].copy_from_slice(&[0xff; 8]);
+        assert!(verify_ballot(&p, &pk, &big, &proof, 1, &[1; 20]).is_err());
+        let mut bad_key = pk.clone();
+        bad_key[0..4].copy_from_slice(&[0xff; 4]);
+        assert!(verify_ballot(&p, &bad_key, &ct, &proof, 1, &[1; 20]).is_err());
     }
 }
 

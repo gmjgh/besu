@@ -74,8 +74,12 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
   /** Gas per byte of input (hashing the proof and the transcript). */
   public static final long GAS_PER_BYTE = 8L;
 
-  /** Gas per public-key chunk read from state, as a cold EXTCODECOPY of a full chunk. */
-  public static final long GAS_PER_CHUNK = 5_000L;
+  /**
+   * Gas per public-key chunk: reading it from state, and the per-candidate work it stands for (a
+   * chunk holds about 0.75 of a candidate's key, and each candidate adds about 1.4 ms of
+   * verification).
+   */
+  public static final long GAS_PER_CHUNK = 60_000L;
 
   /** Largest input accepted, and most key chunks. */
   public static final int MAX_INPUT = 2 * 1024 * 1024;

@@ -152,16 +152,49 @@ fn pack(parts: &[&[u8]]) -> Vec<u8> {
 }
 
 fn unpack(b: &[u8]) -> Vec<&[u8]> {
-    let count = u32::from_be_bytes(b[0..4].try_into().unwrap()) as usize;
-    let mut off = 4;
+    try_unpack(b).expect("malformed container")
+}
+
+/// Splits a container without trusting its header: the part count is bounded by what the input can hold, every
+/// offset is checked, and trailing bytes are refused. Never allocates more than the input's size suggests.
+pub fn try_unpack(b: &[u8]) -> Option<Vec<&[u8]>> {
+    let count = u32::from_be_bytes(b.get(0..4)?.try_into().ok()?) as usize;
+    if count > (b.len() - 4) / 4 {
+        return None;
+    }
+    let mut off = 4usize;
     let mut parts = Vec::with_capacity(count);
     for _ in 0..count {
-        let len = u32::from_be_bytes(b[off..off + 4].try_into().unwrap()) as usize;
-        parts.push(&b[off + 4..off + 4 + len]);
-        off += 4 + len;
+        let len = u32::from_be_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?) as usize;
+        let start = off + 4;
+        let end = start.checked_add(len)?;
+        parts.push(b.get(start..end)?);
+        off = end;
     }
-    assert_eq!(off, b.len(), "trailing bytes in container");
-    parts
+    if off != b.len() {
+        return None;
+    }
+    Some(parts)
+}
+
+/// Elements of a byte string, or None if the length is wrong or an element is not below q.
+pub fn try_from_bytes(b: &[u8], count: usize, p: &Params) -> Option<Vec<u128>> {
+    let k = p.k();
+    if b.len() != count.checked_mul(k)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut v: u128 = 0;
+        for &x in &b[i * k..(i + 1) * k] {
+            v = (v << 8) | x as u128;
+        }
+        if v >= p.q {
+            return None;
+        }
+        out.push(v);
+    }
+    Some(out)
 }
 
 fn to_bytes(values: &[u128], p: &Params) -> Vec<u8> {
@@ -221,10 +254,11 @@ pub fn try_decode_public_key(bytes: &[u8], p: &Params) -> Option<PublicKey> {
         return None;
     }
     let slots = u32::from_be_bytes(parts[1].try_into().ok()?) as usize;
-    if slots > 1 << 16 || parts[2].len() != p.n.checked_mul(slots)?.checked_mul(p.k())? {
+    if slots > 1 << 16 {
         return None;
     }
-    Some(PublicKey { seed: parts[0].to_vec(), slots, b: from_bytes(parts[2], p.n * slots, p) })
+    let b = try_from_bytes(parts[2], p.n.checked_mul(slots)?, p)?;
+    Some(PublicKey { seed: parts[0].to_vec(), slots, b })
 }
 
 pub fn encode_public_key(pk: &PublicKey, p: &Params) -> Vec<u8> {
@@ -235,6 +269,21 @@ pub fn encode_ciphertext(c1: &[u128], c2: &[u128], p: &Params) -> Vec<u8> {
     let mut all = c1.to_vec();
     all.extend_from_slice(c2);
     pack(&[&(c2.len() as u32).to_be_bytes(), &to_bytes(&all, p)])
+}
+
+/// Like `decode_ciphertext`, but returns None for a malformed header, a wrong length or an element not below q.
+pub fn try_decode_ciphertext(bytes: &[u8], p: &Params) -> Option<(Vec<u128>, Vec<u128>)> {
+    let parts = try_unpack(bytes)?;
+    if parts.len() != 2 || parts[0].len() != 4 {
+        return None;
+    }
+    let slots = u32::from_be_bytes(parts[0].try_into().ok()?) as usize;
+    if slots > 1 << 16 {
+        return None;
+    }
+    let mut all = try_from_bytes(parts[1], p.n.checked_add(slots)?, p)?;
+    let c2 = all.split_off(p.n);
+    Some((all, c2))
 }
 
 pub fn decode_ciphertext(bytes: &[u8], p: &Params) -> (Vec<u128>, Vec<u128>) {
