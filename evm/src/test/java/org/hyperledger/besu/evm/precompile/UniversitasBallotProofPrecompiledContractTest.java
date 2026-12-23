@@ -86,7 +86,7 @@ class UniversitasBallotProofPrecompiledContractTest {
             48 + 8 + 20 + 1 + 20 * chunks.length + 4 + ct.length + proofBytes.length);
     b.put(params).putLong(electionId).put(voterBytes).put((byte) chunks.length);
     for (final Address a : chunks) {
-      b.put(a.toArrayUnsafe());
+      b.put(a.getBytes().toArrayUnsafe());
     }
     b.putInt(ct.length).put(ct).put(proofBytes);
     return Bytes.wrap(b.array());
