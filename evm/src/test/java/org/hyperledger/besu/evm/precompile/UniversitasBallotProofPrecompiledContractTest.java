@@ -26,7 +26,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,7 +51,10 @@ class UniversitasBallotProofPrecompiledContractTest {
   private static final Address CHUNK_B =
       Address.fromHexString("0x00000000000000000000000000000000000c0002");
   private static final Map<Address, Bytes> STATE = new HashMap<>();
-  private static final Function<Address, Bytes> CODE = a -> STATE.getOrDefault(a, Bytes.EMPTY);
+
+  private static Bytes code(final Address address) {
+    return STATE.getOrDefault(address, Bytes.EMPTY);
+  }
 
   private static byte[] read(final String name) throws IOException {
     try (InputStream in =
@@ -99,36 +101,47 @@ class UniversitasBallotProofPrecompiledContractTest {
   @Test
   void acceptsTheValidProofAndRejectsChangedInputs() {
     assumeTrue(UniversitasBallotProofPrecompiledContract.loadNative(), "native verifier not built");
-    assertThat(UniversitasBallotProofPrecompiledContract.verify(good(), CODE, true)).isTrue();
+    assertThat(
+            UniversitasBallotProofPrecompiledContract.verify(
+                good(), UniversitasBallotProofPrecompiledContractTest::code, true))
+        .isTrue();
 
     final byte[] otherVoter = voter.clone();
     otherVoter[0] ^= 1;
     final Address[] key = {CHUNK_A, CHUNK_B};
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
-                input(election, otherVoter, key, ciphertext, proof), CODE, true))
+                input(election, otherVoter, key, ciphertext, proof),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
-                input(election + 1, voter, key, ciphertext, proof), CODE, true))
+                input(election + 1, voter, key, ciphertext, proof),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     final byte[] otherCiphertext = ciphertext.clone();
     otherCiphertext[100] ^= 1;
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
-                input(election, voter, key, otherCiphertext, proof), CODE, true))
+                input(election, voter, key, otherCiphertext, proof),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     final byte[] brokenProof = proof.clone();
     brokenProof[brokenProof.length / 2] ^= 1;
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
-                input(election, voter, key, ciphertext, brokenProof), CODE, true))
+                input(election, voter, key, ciphertext, brokenProof),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     // chunks in the wrong order give another key
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
                 input(election, voter, new Address[] {CHUNK_B, CHUNK_A}, ciphertext, proof),
-                CODE,
+                UniversitasBallotProofPrecompiledContractTest::code,
                 true))
         .isFalse();
   }
@@ -136,27 +149,38 @@ class UniversitasBallotProofPrecompiledContractTest {
   @Test
   void refusesTheInsecureTestParametersUnlessAllowed() {
     assumeTrue(UniversitasBallotProofPrecompiledContract.loadNative(), "native verifier not built");
-    assertThat(UniversitasBallotProofPrecompiledContract.verify(good(), CODE, false)).isFalse();
+    assertThat(
+            UniversitasBallotProofPrecompiledContract.verify(
+                good(), UniversitasBallotProofPrecompiledContractTest::code, false))
+        .isFalse();
   }
 
   @Test
   void malformedInputIsAnInvalidProofNotACrash() {
     assumeTrue(UniversitasBallotProofPrecompiledContract.loadNative(), "native verifier not built");
-    assertThat(UniversitasBallotProofPrecompiledContract.verify(Bytes.EMPTY, CODE, true)).isFalse();
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
-                Bytes.repeat((byte) 0xff, 200), CODE, true))
+                Bytes.EMPTY, UniversitasBallotProofPrecompiledContractTest::code, true))
+        .isFalse();
+    assertThat(
+            UniversitasBallotProofPrecompiledContract.verify(
+                Bytes.repeat((byte) 0xff, 200),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     final Bytes g = good();
     assertThat(
-            UniversitasBallotProofPrecompiledContract.verify(g.slice(0, g.size() / 2), CODE, true))
+            UniversitasBallotProofPrecompiledContract.verify(
+                g.slice(0, g.size() / 2),
+                UniversitasBallotProofPrecompiledContractTest::code,
+                true))
         .isFalse();
     // a chunk address with no code
     final Address empty = Address.fromHexString("0x00000000000000000000000000000000000c0003");
     assertThat(
             UniversitasBallotProofPrecompiledContract.verify(
                 input(election, voter, new Address[] {CHUNK_A, empty}, ciphertext, proof),
-                CODE,
+                UniversitasBallotProofPrecompiledContractTest::code,
                 true))
         .isFalse();
   }
