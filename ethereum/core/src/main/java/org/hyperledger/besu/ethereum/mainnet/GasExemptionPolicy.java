@@ -21,7 +21,11 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.transaction.TransactionInvalidReason;
 import org.hyperledger.besu.evm.account.Account;
+import org.hyperledger.besu.evm.account.MutableAccount;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.evm.worldstate.WorldView;
+
+import java.nio.charset.StandardCharsets;
 
 import java.math.BigInteger;
 import java.util.Optional;
@@ -44,14 +48,23 @@ import org.apache.tuweni.units.bigints.UInt256;
  *       (8-71), gasPerEpoch (72-135), validUntil (136-199)
  * </ul>
  *
- * <p>Version 1 enforces the per-transaction part of the quota (gas limit no greater than the
- * sender's per-block quota). Accumulated per-block and per-epoch quotas are a later step.
+ * <p>Quotas are counted in gas limits, which are known before execution, so every node reaches the
+ * same verdict in any execution order. The client keeps two counters per exempt sender in the
+ * registry's own storage, at hashed slots that the contract's Solidity layout never uses: the gas
+ * limits of the sender's free transactions in the current block, and in the current epoch. Each
+ * holds {@code (period << 128) | used}, so a new block or epoch starts from zero without new slots.
  */
 public final class GasExemptionPolicy {
 
   static final UInt256 DEFAULTS_SLOT = UInt256.ONE;
   static final UInt256 EXEMPTIONS_SLOT = UInt256.valueOf(2);
   private static final BigInteger U64_MASK = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+  private static final BigInteger U128_MASK =
+      BigInteger.ONE.shiftLeft(128).subtract(BigInteger.ONE);
+  private static final Bytes BLOCK_USAGE_TAG =
+      Bytes.wrap("universitas.gas-exemption.block-usage".getBytes(StandardCharsets.US_ASCII));
+  private static final Bytes EPOCH_USAGE_TAG =
+      Bytes.wrap("universitas.gas-exemption.epoch-usage".getBytes(StandardCharsets.US_ASCII));
 
   private final Address registry;
   private final Wei minGasPrice;
@@ -99,14 +112,16 @@ public final class GasExemptionPolicy {
    * @param transaction the transaction
    * @param effectiveGasPrice the price the sender would pay per unit of gas
    * @param timestamp the block timestamp, for exemption expiry
+   * @param blockNumber the number of the block the transaction goes into, for the quotas
    * @return valid, or GAS_PRICE_TOO_LOW with an explanation
    */
   public ValidationResult<TransactionInvalidReason> check(
       final WorldView world,
       final Transaction transaction,
       final Wei effectiveGasPrice,
-      final long timestamp) {
-    if (effectiveGasPrice.compareTo(minGasPrice) >= 0) {
+      final long timestamp,
+      final long blockNumber) {
+    if (!isBelowMinimum(effectiveGasPrice)) {
       return ValidationResult.valid();
     }
     final Exemption exemption = read(world, transaction.getSender());
@@ -119,14 +134,112 @@ public final class GasExemptionPolicy {
               minGasPrice.toHumanReadableString(),
               transaction.getSender()));
     }
-    if (exemption.gasPerBlock() > 0 && transaction.getGasLimit() > exemption.gasPerBlock()) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.GAS_PRICE_TOO_LOW,
-          String.format(
-              "gas-exempt sender %s exceeds its per-block quota: gas limit %d > %d",
-              transaction.getSender(), transaction.getGasLimit(), exemption.gasPerBlock()));
+    final long gas = transaction.getGasLimit();
+    if (exemption.gasPerBlock() > 0) {
+      final long used = usage(world, transaction.getSender(), BLOCK_USAGE_TAG, blockNumber);
+      if (gas > exemption.gasPerBlock() - Math.min(used, exemption.gasPerBlock())) {
+        return ValidationResult.invalid(
+            TransactionInvalidReason.GAS_PRICE_TOO_LOW,
+            String.format(
+                "gas-exempt sender %s exceeds its per-block quota: %d used + gas limit %d > %d",
+                transaction.getSender(), used, gas, exemption.gasPerBlock()));
+      }
+    }
+    if (exemption.gasPerEpoch() > 0) {
+      final long used =
+          usage(world, transaction.getSender(), EPOCH_USAGE_TAG, epochOf(world, blockNumber));
+      if (gas > exemption.gasPerEpoch() - Math.min(used, exemption.gasPerEpoch())) {
+        return ValidationResult.invalid(
+            TransactionInvalidReason.GAS_PRICE_TOO_LOW,
+            String.format(
+                "gas-exempt sender %s exceeds its per-epoch quota: %d used + gas limit %d > %d",
+                transaction.getSender(), used, gas, exemption.gasPerEpoch()));
+      }
     }
     return ValidationResult.valid();
+  }
+
+  /**
+   * Whether a price is below the network minimum, so that the transaction needs an exemption.
+   *
+   * @param effectiveGasPrice the price the sender would pay per unit of gas
+   * @return true when the transaction is free or cheaper than the minimum
+   */
+  public boolean isBelowMinimum(final Wei effectiveGasPrice) {
+    return effectiveGasPrice.compareTo(minGasPrice) < 0;
+  }
+
+  /**
+   * Adds an accepted free transaction's gas limit to its sender's block and epoch counters. Called
+   * by the transaction processor right after {@link #check} passed, for a transaction below the
+   * minimum price; it changes state, so it is part of consensus.
+   *
+   * @param world the transaction's world updater
+   * @param transaction the transaction
+   * @param blockNumber the number of the block the transaction goes into
+   */
+  public void record(
+      final WorldUpdater world, final Transaction transaction, final long blockNumber) {
+    final MutableAccount registryAccount = world.getAccount(registry);
+    if (registryAccount == null) {
+      return;
+    }
+    final Address sender = transaction.getSender();
+    final long gas = transaction.getGasLimit();
+    add(registryAccount, usageSlot(sender, BLOCK_USAGE_TAG), blockNumber, gas);
+    add(registryAccount, usageSlot(sender, EPOCH_USAGE_TAG), epochOf(world, blockNumber), gas);
+  }
+
+  private static void add(
+      final MutableAccount account, final UInt256 slot, final long period, final long gas) {
+    final BigInteger stored = account.getStorageValue(slot).toUnsignedBigInteger();
+    final long storedPeriod = stored.shiftRight(128).and(U64_MASK).longValue();
+    final long used = storedPeriod == period ? stored.and(U128_MASK).longValue() : 0L;
+    final long total = used > Long.MAX_VALUE - gas ? Long.MAX_VALUE : used + gas;
+    account.setStorageValue(
+        slot,
+        UInt256.valueOf(BigInteger.valueOf(period).shiftLeft(128).or(BigInteger.valueOf(total))));
+  }
+
+  private long usage(
+      final WorldView world, final Address sender, final Bytes tag, final long period) {
+    final Account registryAccount = world.get(registry);
+    if (registryAccount == null) {
+      return 0L;
+    }
+    final BigInteger stored =
+        registryAccount.getStorageValue(usageSlot(sender, tag)).toUnsignedBigInteger();
+    final long storedPeriod = stored.shiftRight(128).and(U64_MASK).longValue();
+    return storedPeriod == period ? stored.and(U128_MASK).longValue() : 0L;
+  }
+
+  /** The epoch a block belongs to, from the registry's epoch length (1 when it is unset). */
+  private long epochOf(final WorldView world, final long blockNumber) {
+    final Account registryAccount = world.get(registry);
+    if (registryAccount == null) {
+      return blockNumber;
+    }
+    final long epochBlocks =
+        registryAccount
+            .getStorageValue(DEFAULTS_SLOT)
+            .toUnsignedBigInteger()
+            .shiftRight(128)
+            .and(U64_MASK)
+            .longValue();
+    return epochBlocks <= 0 ? blockNumber : blockNumber / epochBlocks;
+  }
+
+  /**
+   * Slot of a sender's usage counter: keccak256(tag ++ pad32(sender)). The tag makes it distinct
+   * from every slot that Solidity derives (those hash 64 bytes).
+   *
+   * @param sender the sender
+   * @param tag which counter
+   * @return the slot key
+   */
+  static UInt256 usageSlot(final Address sender, final Bytes tag) {
+    return UInt256.fromBytes(
+        Hash.hash(Bytes.concatenate(tag, Bytes32.leftPad(sender.getBytes()))).getBytes());
   }
 
   /**

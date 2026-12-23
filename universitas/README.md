@@ -14,16 +14,22 @@ votes (see the governrule_contracts repository).
 
 - `config/.../GenesisConfigOptions` and `JsonGenesisConfigOptions`: the two genesis settings.
 - `ethereum/core/.../mainnet/GasExemptionPolicy`: reads the registry's storage directly from world state (no EVM call)
-  and decides; also checks expiry and that the transaction's gas limit fits the sender's per-block quota.
+  and decides; also checks expiry and the sender's per-block and per-epoch quotas. Quotas count gas limits (known
+  before execution, so the verdict does not depend on execution order). The client keeps two counters per exempt
+  sender in the registry's own storage, at hashed slots the contract's layout never uses (`keccak256(tag ++ sender)`),
+  each holding `(block or epoch number << 128) | used`, so a new block or epoch starts at zero without new slots.
 - `MainnetTransactionProcessor`: applies the rule to real transactions (block import and block building), so a validator that includes an underpriced transaction from a non-exempt sender produces an invalid block.
   RPC simulations (`eth_call`, `eth_estimateGas`) are not affected.
+- `TransactionPool`: refuses an underpriced transaction from a sender that is not exempt (or is over its quota at
+  the chain head) when it arrives, so such transactions cannot fill the pool and crowd out exempt ones.
 - `ProtocolScheduleBuilder`/`ProtocolSpecBuilder`: wire the rule into every fork's protocol spec.
 
 The storage layout the client reads is pinned by a test in governrule_contracts (`GasExemptionLayoutTest`) and by
 `GasExemptionPolicyTest` here, which share the same expected slot value.
 
-Not done yet: accumulated per-block and per-epoch quotas, and rejecting non-exempt zero-price transactions on entry to
-the transaction pool (today they are dropped when a block is built).
+Because the counters are state, they change the state root: every validator must run this client version from the
+block where it is enabled. Under parallel transaction processing, free transactions from different senders write
+different slots of the one registry account; transactions of one sender already run in nonce order.
 
 **Ballot-proof precompile.** At the address in the genesis key `ballotproofprecompile` (`0xBA11` in the example), a
 precompile checks the zero-knowledge STARK proof that an encrypted ballot is valid: one candidate or a blank, small
@@ -47,8 +53,9 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
   per 2-second block, roughly 5,000 an hour, with about 0.45 s of verification per block. In the worst case an
   attacker who pays for whole blocks of junk proofs of the right shape makes validators spend about 1.5 s per block;
   a lower gas limit, or a parallel verifier, would give more headroom.
-- The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million;
-  quotas are not yet accumulated across a block, so today the quota bounds each transaction).
+- The relayer must be exempt with a per-block quota above one ballot (the example genesis default is 60 million gas
+  per block and 2,000 million per 7,200-block epoch, about 70 ballots an hour on average; raise the relayer's own
+  quota for an election).
 - The library's ABI version is checked when the node starts; a different version stops the node.
 - The precompile is active from genesis: add the key only when creating a chain, never to a running one.
 - `universitas/native/`: the Rust verifier, copied from governrule_contracts (`sync-native.sh`, `SOURCE_COMMIT`).

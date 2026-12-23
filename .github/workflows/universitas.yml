@@ -26,6 +26,8 @@ jobs:
           JAVA_TOOL_OPTIONS: -Djna.library.path=${{ env.NATIVE_DIR }}
         run: |
           ./gradlew :ethereum:core:test --tests '*GasExemptionPolicyTest' --console=plain
+          # the pool refuses free transactions from senders that are not exempt; upstream pool tests guard the rest
+          ./gradlew :ethereum:eth:test --tests '*LayeredTransactionPoolGasPriceTest' --console=plain
           ./gradlew :evm:test --tests '*UniversitasBallotProofPrecompiledContractTest' --console=plain
       - name: Show failed precompile test output
         if: failure()
@@ -35,4 +37,4 @@ jobs:
           f=$(ls evm/build/test-results/test/TEST-*UniversitasBallotProof*.xml)
           grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f" && grep -q 'errors="0"' "$f"
       - name: Spotless (formatting)
-        run: ./gradlew :ethereum:core:spotlessCheck :config:spotlessCheck :evm:spotlessCheck --console=plain
+        run: ./gradlew :ethereum:core:spotlessCheck :ethereum:eth:spotlessCheck :config:spotlessCheck :evm:spotlessCheck --console=plain

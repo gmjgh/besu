@@ -46,6 +46,7 @@ import org.hyperledger.besu.ethereum.core.kzg.KZGProof;
 import org.hyperledger.besu.ethereum.eth.manager.EthContext;
 import org.hyperledger.besu.ethereum.eth.manager.EthPeer;
 import org.hyperledger.besu.ethereum.eth.manager.EthScheduler;
+import org.hyperledger.besu.ethereum.mainnet.GasExemptionPolicy;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSchedule;
 import org.hyperledger.besu.ethereum.mainnet.ProtocolSpec;
 import org.hyperledger.besu.ethereum.mainnet.TransactionValidationParams;
@@ -627,6 +628,31 @@ public class TransactionPool implements BlockAddedObserver {
         bonsaiWorldState.disableCacheMerkleTrieLoader();
       }
       final Account senderAccount = worldState.get(transaction.getSender());
+      // Universitas: refuse, at the pool, a transaction below the network's minimum price from a
+      // sender that is not gas-exempt, so such transactions cannot fill the pool and crowd out
+      // exempt ones. Block building and import still apply the same rule as part of consensus.
+      final var processor =
+          protocolSchedule.getByBlockHeader(chainHeadBlockHeader).getTransactionProcessor();
+      final Optional<GasExemptionPolicy> gasExemption =
+          processor == null ? Optional.empty() : processor.getGasExemptionPolicy();
+      if (gasExemption.isPresent()) {
+        final Wei price =
+            feeMarket
+                .getTransactionPriceCalculator()
+                .price(transaction, chainHeadBlockHeader.getBaseFee());
+        final ValidationResult<TransactionInvalidReason> exemption =
+            gasExemption
+                .get()
+                .check(
+                    worldState,
+                    transaction,
+                    price,
+                    chainHeadBlockHeader.getTimestamp(),
+                    chainHeadBlockHeader.getNumber() + 1);
+        if (!exemption.isValid()) {
+          return new ValidationResultAndAccount(exemption);
+        }
+      }
       return new ValidationResultAndAccount(
           senderAccount,
           chainHeadBlockHeader.getHash(),

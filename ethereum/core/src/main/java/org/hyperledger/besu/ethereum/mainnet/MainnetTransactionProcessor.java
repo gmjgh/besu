@@ -263,10 +263,19 @@ public class MainnetTransactionProcessor {
         validationResult =
             gasExemptionPolicy
                 .get()
-                .check(worldState, transaction, effectivePrice, blockHeader.getTimestamp());
+                .check(
+                    worldState,
+                    transaction,
+                    effectivePrice,
+                    blockHeader.getTimestamp(),
+                    blockHeader.getNumber());
         if (!validationResult.isValid()) {
           LOG.debug("Invalid transaction: {}", validationResult.getErrorMessage());
           return TransactionProcessingResult.invalid(validationResult);
+        }
+        if (gasExemptionPolicy.get().isBelowMinimum(effectivePrice)) {
+          // count the free transaction against its sender's block and epoch quotas
+          gasExemptionPolicy.get().record(worldState, transaction, blockHeader.getNumber());
         }
       }
 
