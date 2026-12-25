@@ -163,7 +163,8 @@ public class UniversitasPartialProofPrecompiledContract extends AbstractPrecompi
   @Override
   public PrecompileContractResult computePrecompile(
       final Bytes input, @NotNull final MessageFrame messageFrame) {
-    return PrecompileContractResult.success(check(input, allowDevParameters) == null ? VALID : INVALID);
+    return PrecompileContractResult.success(
+        check(input, allowDevParameters) == null ? VALID : INVALID);
   }
 
   /**

@@ -100,7 +100,8 @@ class UniversitasPartialProofPrecompiledContractTest {
 
   @Test
   void acceptsTheValidProofAndRejectsChangedInputs() {
-    assumeTrue(UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
+    assumeTrue(
+        UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
     assertThat(UniversitasPartialProofPrecompiledContract.check(good(), true)).isNull();
     final byte[] otherTrustee = trustee.clone();
     otherTrustee[0] ^= 1;
@@ -138,13 +139,15 @@ class UniversitasPartialProofPrecompiledContractTest {
 
   @Test
   void refusesTheInsecureTestParametersUnlessAllowed() {
-    assumeTrue(UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
+    assumeTrue(
+        UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
     assertThat(UniversitasPartialProofPrecompiledContract.check(good(), false)).isNotNull();
   }
 
   @Test
   void malformedInputIsAnInvalidProofNotACrash() {
-    assumeTrue(UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
+    assumeTrue(
+        UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
     assertThat(UniversitasPartialProofPrecompiledContract.check(Bytes.EMPTY, true)).isNotNull();
     assertThat(
             UniversitasPartialProofPrecompiledContract.check(Bytes.repeat((byte) 0xff, 300), true))
@@ -160,7 +163,8 @@ class UniversitasPartialProofPrecompiledContractTest {
 
   @Test
   void gasCoversTheFixedCostAndTheInput() {
-    assumeTrue(UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
+    assumeTrue(
+        UniversitasPartialProofPrecompiledContract.loadNative(), "native verifier not built");
     final UniversitasPartialProofPrecompiledContract c =
         new UniversitasPartialProofPrecompiledContract(new PragueGasCalculator(), true);
     final Bytes in = good();

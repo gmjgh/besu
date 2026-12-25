@@ -410,7 +410,7 @@ public class ProtocolSpecBuilder {
               address, new UniversitasBallotProofPrecompiledContract(gasCalculator));
           // the partial-decryption-proof precompile sits at the next address (0xBA12 after 0xBA11)
           precompileContractRegistry.put(
-              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address)).add(1)),
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(1L)),
               new UniversitasPartialProofPrecompiledContract(gasCalculator));
         });
     final MessageCallProcessor messageCallProcessor =
