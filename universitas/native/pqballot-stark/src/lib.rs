@@ -559,7 +559,7 @@ pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s:
 pub const MAX_SLOTS: usize = 64;
 pub const MAX_PROOF_BYTES: usize = 1 << 20;
 /// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
 /// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
@@ -725,6 +725,9 @@ mod tests {
     }
 }
 
+pub mod partial;
+pub use partial::{prove_partial, verify_partial, verify_partial_chain};
+
 // ---------------------------------------------------------------- C ABI (WebAssembly and native libraries)
 //
 // Same conventions as pqballot-wasm: buffers come from `alloc`, results are `[u32 length LE][bytes]` freed with
@@ -808,6 +811,23 @@ pub unsafe extern "C" fn stark_verify(params: *const u8, pk: *const u8, pk_len: 
     let p = Params::from_bytes(slice(params, 48));
     let voter: [u8; 20] = slice(voter, 20).try_into().unwrap();
     result(verify_ballot(&p, slice(pk, pk_len), slice(ct, ct_len), slice(proof, proof_len), election, &voter).map(|_| Vec::new()))
+}
+
+/// Proves a partial decryption (see `partial::prove_partial`). Result on success: the proof bundle.
+#[no_mangle]
+pub unsafe extern "C" fn stark_prove_partial(params: *const u8, secret: *const u8, secret_len: usize, key: *const u8, key_len: usize, ct: *const u8, ct_len: usize, d: *const u8, d_len: usize, election: u64, trustee: *const u8, set_mask: u32, seed: *const u8) -> *mut u8 {
+    let p = Params::from_bytes(slice(params, 48));
+    let trustee: [u8; 20] = slice(trustee, 20).try_into().unwrap();
+    let seed: [u8; 32] = slice(seed, 32).try_into().unwrap();
+    result(prove_partial(&p, slice(secret, secret_len), slice(key, key_len), slice(ct, ct_len), slice(d, d_len), election, &trustee, set_mask, seed))
+}
+
+/// The chain's check of a partial decryption proof (see `partial::verify_partial_chain`).
+#[no_mangle]
+pub unsafe extern "C" fn stark_verify_partial_chain(params: *const u8, key: *const u8, key_len: usize, ct: *const u8, ct_len: usize, d: *const u8, d_len: usize, proof: *const u8, proof_len: usize, election: u64, trustee: *const u8, set_mask: u32, allow_dev: u32) -> *mut u8 {
+    let p = Params::from_bytes(slice(params, 48));
+    let trustee: [u8; 20] = slice(trustee, 20).try_into().unwrap();
+    result(verify_partial_chain(&p, slice(key, key_len), slice(ct, ct_len), slice(d, d_len), slice(proof, proof_len), election, &trustee, set_mask, allow_dev == 1).map(|_| Vec::new()))
 }
 
 /// Proofs made by a prover that does not follow `prove_ballot`.

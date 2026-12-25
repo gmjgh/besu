@@ -389,7 +389,7 @@ pub fn partial_random_len(_slots: usize) -> usize {
     32
 }
 
-/// Rounded Gaussian with sigma = 2^(bound_bits - 3), cut at |f| <= 2^bound_bits (8 sigma), as `sampleFlood` in math.ts.
+/// Rounded Gaussian with sigma = 2^(bound_bits - 3), cut at |f| < 2^bound_bits (8 sigma; strict, so a proof of correct decryption can bound it in bound_bits bits), as `sampleFlood` in math.ts.
 /// Returns the value mod q. Randomness is SHAKE128 of a 32-byte seed from the caller.
 pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec<u128> {
     let mut h = Shake128::default();
@@ -413,7 +413,7 @@ pub fn flood_samples(seed: &[u8], count: usize, bound_bits: u32, q: u128) -> Vec
             let low = ((unit() * (1u64 << 52) as f64) as u128 % (1u128 << shift)) as i128;
             (((z * (1u64 << 30) as f64).round() as i128) << shift) + low - (1i128 << (shift - 1))
         };
-        if f.abs() <= bound {
+        if f.abs() < bound {
             out.push(if f >= 0 { (f as u128) % q } else { q - ((-f) as u128 % q) });
         }
     }
@@ -445,6 +445,38 @@ pub fn partial_decrypt(p: &Params, secret: &[u8], ct: &[u8], random: &[u8]) -> O
         out.push(acc);
     }
     Some(to_bytes(&out, p))
+}
+
+/// The largest |E| in `B - A S` for a secret share and the public share that should belong to it, or None when they
+/// do not decode or disagree on the seed or the number of slots. A trustee who receives a key share checks it this
+/// way: an honest share gives at most eta_e; anything else means the dealer sent a share that does not fit the
+/// public one.
+pub fn key_share_error(p: &Params, secret: &[u8], public: &[u8]) -> Option<u64> {
+    let parts = try_unpack(secret)?;
+    if parts.len() != 3 || parts[1].len() != 4 {
+        return None;
+    }
+    let slots = u32::from_be_bytes(parts[1].try_into().ok()?) as usize;
+    let pk = try_decode_public_key(public, p)?;
+    if slots == 0 || pk.slots != slots || parts[0] != pk.seed.as_slice() || parts[2].len() != p.n.checked_mul(slots)? {
+        return None;
+    }
+    let s: Vec<i32> = parts[2].iter().map(|&x| x as i8 as i32).collect();
+    let q = p.q;
+    let mut worst = 0u64;
+    let mut row = Vec::with_capacity(p.n);
+    for i in 0..p.n {
+        expand_row(&pk.seed, i as u32, p, &mut row);
+        for l in 0..slots {
+            let mut acc = pk.b[i * slots + l];
+            for j in 0..p.n {
+                acc = add_signed(acc, row[j], -s[j * slots + l], q);
+            }
+            let e = if acc > q / 2 { q - acc } else { acc };
+            worst = worst.max(e.min(u64::MAX as u128) as u64);
+        }
+    }
+    Some(worst)
 }
 
 // ---------------------------------------------------------------- C ABI for WebAssembly
@@ -519,6 +551,15 @@ pub unsafe extern "C" fn wasm_tally_add(params: *const u8, acc: *const u8, acc_l
     let acc = if acc_len == 0 { None } else { Some(slice(acc, acc_len)) };
     // an empty result means the ballot was refused (malformed or the wrong size)
     result(tally_add(&p, acc, slice(ct, ct_len), weight as u128).unwrap_or_default())
+}
+
+/// Result: 8 bytes, the largest |E| (little-endian), or empty when the shares do not decode or do not match.
+#[no_mangle]
+pub unsafe extern "C" fn wasm_key_check(params: *const u8, secret: *const u8, secret_len: usize, pk: *const u8, pk_len: usize) -> *mut u8 {
+    let p = Params::from_bytes(std::slice::from_raw_parts(params, 48));
+    let secret = if secret_len == 0 { &[][..] } else { std::slice::from_raw_parts(secret, secret_len) };
+    let pk = if pk_len == 0 { &[][..] } else { std::slice::from_raw_parts(pk, pk_len) };
+    result(key_share_error(&p, secret, pk).map(|e| e.to_le_bytes().to_vec()).unwrap_or_default())
 }
 
 #[no_mangle]

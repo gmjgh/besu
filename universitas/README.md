@@ -64,6 +64,19 @@ noise, bound to the election and the voter. The `StarkBallotVerifier` contract i
 - `universitas/Dockerfile`: the fork's image plus the library, with `BESU_OPTS=-Djna.library.path=/opt/besu/native`.
 - Test: `UniversitasBallotProofPrecompiledContractTest`, against a vector made by `ballot-proof-vector`.
 
+**Partial-decryption-proof precompile.** At the address after the ballot-proof precompile (`0xBA12` in the example),
+`UniversitasPartialProofPrecompiledContract` checks the STARK proof that a trustee's partial decryption is correct:
+`d = c1 S + f` with the key share whose public half was registered for the election, and flooding noise below 2^40.
+`EncryptedElection.publishProvenPartialDecryption` calls it through `StarkBallotVerifier.verifyPartial`, so a trustee
+cannot publish a partial decryption that changes the result.
+
+- Input: params (48) ++ election id (uint64 BE) ++ trustee (20) ++ set mask (uint32 BE) ++ the key share, the encrypted
+  sum and the partial, each with a uint32 BE length ++ proof. It calls `stark_verify_partial_chain` (same library,
+  same chain-only checks as ballots).
+- Gas: 4,000,000 plus 32 per input byte. One proof part covers two candidates (about 310 KiB, about 0.2 s), so two
+  candidates cost about 17 million gas, plus calldata. One per trustee (or per trustee set) per election.
+- Test: `UniversitasPartialProofPrecompiledContractTest`, against the partial vector made by `ballot-proof-vector`.
+
 ## Build
 
 Needs JDK 25.

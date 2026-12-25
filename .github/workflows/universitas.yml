@@ -28,13 +28,14 @@ jobs:
           ./gradlew :ethereum:core:test --tests '*GasExemptionPolicyTest' --console=plain
           # the pool refuses free transactions from senders that are not exempt; upstream pool tests guard the rest
           ./gradlew :ethereum:eth:test --tests '*LayeredTransactionPoolGasPriceTest' --console=plain
-          ./gradlew :evm:test --tests '*UniversitasBallotProofPrecompiledContractTest' --console=plain
+          ./gradlew :evm:test --tests '*UniversitasBallotProofPrecompiledContractTest' --tests '*UniversitasPartialProofPrecompiledContractTest' --console=plain
       - name: Show failed precompile test output
         if: failure()
         run: grep -h -A6 "<failure" evm/build/test-results/test/TEST-*Universitas*.xml || true
       - name: The precompile tests must have run, not been skipped
         run: |
-          f=$(ls evm/build/test-results/test/TEST-*UniversitasBallotProof*.xml)
-          grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f" && grep -q 'errors="0"' "$f"
+          for f in $(ls evm/build/test-results/test/TEST-*UniversitasBallotProof*.xml evm/build/test-results/test/TEST-*UniversitasPartialProof*.xml); do
+            grep -q 'skipped="0"' "$f" && grep -q 'failures="0"' "$f" && grep -q 'errors="0"' "$f" || exit 1
+          done
       - name: Spotless (formatting)
         run: ./gradlew :ethereum:core:spotlessCheck :ethereum:eth:spotlessCheck :config:spotlessCheck :evm:spotlessCheck --console=plain

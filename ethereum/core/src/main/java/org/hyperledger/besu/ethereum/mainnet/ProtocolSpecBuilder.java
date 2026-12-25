@@ -38,6 +38,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration.WorldUpdaterMode;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.UniversitasBallotProofPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.UniversitasPartialProofPrecompiledContract;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 
@@ -47,6 +48,8 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.apache.tuweni.bytes.Bytes32;
+import org.apache.tuweni.units.bigints.UInt256;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -402,9 +405,14 @@ public class ProtocolSpecBuilder {
     final PrecompileContractRegistry precompileContractRegistry =
         precompileContractRegistryBuilder.apply(precompiledContractConfiguration);
     ballotProofPrecompile.ifPresent(
-        address ->
-            precompileContractRegistry.put(
-                address, new UniversitasBallotProofPrecompiledContract(gasCalculator)));
+        address -> {
+          precompileContractRegistry.put(
+              address, new UniversitasBallotProofPrecompiledContract(gasCalculator));
+          // the partial-decryption-proof precompile sits at the next address (0xBA12 after 0xBA11)
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address)).add(1)),
+              new UniversitasPartialProofPrecompiledContract(gasCalculator));
+        });
     final MessageCallProcessor messageCallProcessor =
         messageCallProcessorBuilder.apply(evm, precompileContractRegistry);
     final MainnetTransactionProcessor transactionProcessor =
