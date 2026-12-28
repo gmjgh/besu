@@ -1,0 +1,94 @@
+name: universitas-network
+# Four Universitas validators (QBFT, 2-second blocks) on one runner, the governrule_contracts deployment, and the
+# thesis's measurements: free relayed votes, a proven encrypted election at the chain's parameters, block times and
+# what happens when one and then two validators stop. The figures are in the job summary and the artifact.
+# DEVNET ONLY: anvil's public development keys.
+on:
+  workflow_dispatch:
+    inputs:
+      governrule_ref:
+        description: governrule_contracts branch
+        default: feat/universitas-platform
+      voters:
+        description: voters in the relayed-vote benchmark
+        default: "1000"
+  push:
+    branches: ["universitas/**"]
+    paths: [".github/workflows/universitas-network.yml", "universitas/network/**"]
+env:
+  ADMIN_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
+  RELAYER_KEY: "0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a"
+  RPC: http://127.0.0.1:8545
+  ONE_GWEI: "1000000000"
+jobs:
+  network:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the native verifier and the node
+        run: |
+          cargo build --release --locked --lib --manifest-path universitas/native/pqballot-stark/Cargo.toml
+          echo "NATIVE_DIR=$PWD/universitas/native/pqballot-stark/target/release" >> "$GITHUB_ENV"
+          ./gradlew installDist -x test --console=plain
+      - name: Start four validators
+        run: |
+          BESU=$PWD/build/install/besu/bin/besu universitas/network/start.sh "$RUNNER_TEMP/net"
+          universitas/network/wait-blocks.sh 3 300
+          mkdir -p "$RUNNER_TEMP/results"
+          echo "RESULTS=$RUNNER_TEMP/results" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: gmjgh/governrule_contracts
+          ref: ${{ inputs.governrule_ref || 'feat/universitas-platform' }}
+          path: governrule
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Deploy the contracts and the demo people
+        working-directory: governrule
+        run: |
+          npm ci
+          git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
+          forge build
+          FEES="--with-gas-price $ONE_GWEI --priority-gas-price $ONE_GWEI --gas-estimate-multiplier 200 --slow"
+          forge script script/DeployUniversity.s.sol --rpc-url "$RPC" --broadcast $FEES --private-key "$ADMIN_KEY" | tail -40
+          forge script script/SeedDemo.s.sol --sig "people()" --rpc-url "$RPC" --broadcast $FEES | tail -5
+          cat deployments/72028.json
+      - name: Relayed votes at a zero gas price
+        working-directory: governrule/apps/bench
+        run: |
+          RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json VOTERS=${{ inputs.voters || '1000' }} FREE=1 VOTE_GAS=320000 \
+            MIN_GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/votes.json npx tsx src/bench.ts | tail -30
+      - name: A proven encrypted election at the chain's parameters
+        working-directory: governrule/apps/api
+        run: |
+          RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/encrypted.json \
+            npx tsx bench/encrypted-network.ts 2>&1 | cut -c1-400 | tail -60
+      - name: Block times so far
+        run: python3 universitas/network/blocks.py "$RPC" "$RESULTS/blocks.json"
+      - name: One validator down, then two, then both back
+        run: universitas/network/faults.sh "$RUNNER_TEMP/net" "$RESULTS/faults.json"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Universitas on 4 validators"
+            for f in votes encrypted blocks faults; do
+              [ -f "$RESULTS/$f.json" ] || continue
+              echo "### $f"; echo '```json'; jq . "$RESULTS/$f.json" | head -120; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp "$RUNNER_TEMP"/net/node*.log "$RESULTS/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: universitas-network-results
+          path: ${{ env.RESULTS }}
