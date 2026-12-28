@@ -136,7 +136,10 @@ rejects everyone else's.
 with two candidates) and every proven partial decryption, so without it the proof precompiles are never reached.
 
 **Measured on four validators** (`universitas/network`, the `universitas-network` workflow, one GitHub runner, so the
-network delay is that of one machine): see the workflow's summary for the latest figures.
+network delay is that of one machine; details in governrule_contracts, docs/network-benchmark.md): 1,000 free relayed
+votes in 8 blocks, at most 187 a block (the relayer's 60,000,000 gas block quota at 320,000 gas each); a proven ballot
+at n = 4096 about 19.8 million gas and 5 s from relaying to inclusion; blocks every 2.0 s on average. With one validator
+stopped the network made 9 blocks in 30 s instead of 15; with two it stopped, and it resumed 72 s after both restarted.
 
 The genesis file predeploys `GasExemptionRegistry` at `0x0000000000000000000000000000000000e7e000` with defaults of
 60,000,000 gas per block, 2,000,000,000 per epoch and a 7,200-block epoch. This is the only registry the client
