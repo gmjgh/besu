@@ -122,7 +122,8 @@ Copy `universitas/networkFiles/genesis.json` and one key per node, then start ea
 
 ```bash
 besu --data-path=node1 --genesis-file=genesis.json --rpc-http-enabled --rpc-http-api=ETH,NET,WEB3,TXPOOL \
-  --rpc-http-host=127.0.0.1 --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false
+  --rpc-http-host=127.0.0.1 --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false \
+  --tx-pool-max-tx-bytes=4194304
 ```
 
 Keep the QBFT API off public interfaces: whoever can call `qbft_proposeValidatorVote` on enough validators changes
@@ -130,6 +131,12 @@ the validator set. Enable it only on a node-local interface when an operator nee
 
 `--min-gas-price=0` on every node lets exempt zero-price transactions into the pool; the consensus rule above still
 rejects everyone else's.
+
+`--tx-pool-max-tx-bytes=4194304` is needed too: Besu's default of 128 KiB refuses every proven ballot (about 330 KiB
+with two candidates) and every proven partial decryption, so without it the proof precompiles are never reached.
+
+**Measured on four validators** (`universitas/network`, the `universitas-network` workflow, one GitHub runner, so the
+network delay is that of one machine): see the workflow's summary for the latest figures.
 
 The genesis file predeploys `GasExemptionRegistry` at `0x0000000000000000000000000000000000e7e000` with defaults of
 60,000,000 gas per block, 2,000,000,000 per epoch and a 7,200-block epoch. This is the only registry the client

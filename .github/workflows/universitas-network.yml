@@ -55,6 +55,7 @@ jobs:
       - name: Deploy the contracts and the demo people
         working-directory: governrule
         run: |
+          set -o pipefail
           npm ci
           git clone --depth 1 https://github.com/foundry-rs/forge-std lib/forge-std
           forge build
@@ -65,11 +66,13 @@ jobs:
       - name: Relayed votes at a zero gas price
         working-directory: governrule/apps/bench
         run: |
+          set -o pipefail
           RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json VOTERS=${{ inputs.voters || '1000' }} FREE=1 VOTE_GAS=320000 \
             MIN_GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/votes.json npx tsx src/bench.ts | tail -30
       - name: A proven encrypted election at the chain's parameters
         working-directory: governrule/apps/api
         run: |
+          set -o pipefail
           RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/encrypted.json \
             npx tsx bench/encrypted-network.ts 2>&1 | cut -c1-400 | tail -60
       - name: Block times so far

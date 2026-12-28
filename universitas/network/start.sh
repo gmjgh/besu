@@ -29,7 +29,7 @@ start_node() {
     --p2p-host=127.0.0.1 --p2p-port=$((30302 + n)) \
     --rpc-http-enabled --rpc-http-host=127.0.0.1 --rpc-http-port=$((8544 + n)) --rpc-http-api=ETH,NET,WEB3,TXPOOL,QBFT \
     --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false \
-    --tx-pool-max-future-by-sender=2000 --rpc-http-max-active-connections=400 "${extra[@]}" \
+    --tx-pool-max-future-by-sender=2000 --tx-pool-max-tx-bytes=4194304 --rpc-http-max-active-connections=400 "${extra[@]}" \
     >"$WORK/node$n.log" 2>&1 &
   echo $! >"$WORK/node$n.pid"
 }

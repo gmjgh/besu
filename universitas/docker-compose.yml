@@ -17,6 +17,7 @@ x-besu: &besu
     --host-allowlist=localhost,127.0.0.1
     --min-gas-price=0
     --tx-pool-enable-balance-check=false
+    --tx-pool-max-tx-bytes=4194304
     --sync-min-peers=1
 
 services:
@@ -26,6 +27,7 @@ services:
       --data-path=/data --genesis-file=/genesis.json --p2p-port=30303
       --rpc-http-enabled --rpc-http-host=0.0.0.0 --rpc-http-api=ETH,NET,WEB3,TXPOOL
       --host-allowlist=localhost,127.0.0.1 --min-gas-price=0 --tx-pool-enable-balance-check=false
+      --tx-pool-max-tx-bytes=4194304
     volumes: ["./nodes/node1/data:/data", "./nodes/genesis.json:/genesis.json:ro"]
     ports: ["127.0.0.1:8545:8545"]
     networks: { universitas: { ipv4_address: 172.28.0.11 } }
