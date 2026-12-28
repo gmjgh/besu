@@ -462,6 +462,10 @@ pub fn key_share_error(p: &Params, secret: &[u8], public: &[u8]) -> Option<u64> 
         return None;
     }
     let s: Vec<i32> = parts[2].iter().map(|&x| x as i8 as i32).collect();
+    // a secret outside [-eta_s, eta_s] cannot be proven in a partial decryption and breaks the noise budget
+    if s.iter().any(|&x| x.unsigned_abs() > p.eta_s) {
+        return None;
+    }
     let q = p.q;
     let mut worst = 0u64;
     let mut row = Vec::with_capacity(p.n);

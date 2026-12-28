@@ -28,6 +28,10 @@ p3-security = "0.8"
 rand = { version = "0.10", default-features = false, features = ["std_rng"] }
 postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
+ml-kem = "0.3.8"
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.13.0"
+sha2 = "0.11.3"
 
 [[bin]]
 name = "ballot-proof-bench"
@@ -44,3 +48,7 @@ path = "src/vector.rs"
 [[bin]]
 name = "partial-proof-bench"
 path = "src/partial_bench.rs"
+
+[[bin]]
+name = "complaint-vector"
+path = "src/complaint_vector.rs"

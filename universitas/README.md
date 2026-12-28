@@ -77,6 +77,22 @@ cannot publish a partial decryption that changes the result.
   candidates cost about 17 million gas, plus calldata. One per trustee (or per trustee set) per election.
 - Test: `UniversitasPartialProofPrecompiledContractTest`, against the partial vector made by `ballot-proof-vector`.
 
+**Dealing-judge precompile.** Two addresses after the ballot-proof precompile (`0xBA13` in the example),
+`UniversitasDealingJudgePrecompiledContract` judges a complaint about a dealer of trustees' key shares
+(spec section 17 in governrule_contracts). The complainer reveals its 64-byte ML-KEM channel seed; the judge rebuilds
+the complainer's keys, checks them against the registered encapsulation key, opens the sealed bundle the dealer posted
+and checks every key share in it against its set's registered public share. `TrusteeComplaints` then ends the
+election's setup naming the dealer or, when the dealing was right, the complainer.
+
+- Input: params (48) ++ chain id (uint64) ++ contract (20) ++ election id (32) ++ m, k, dealer, recipient (1 byte each)
+  ++ seed (64) ++ encapsulation key (1184) ++ sealed bundle (uint32 length and bytes) ++ number of sets (1 byte) ++ per
+  set: mask (uint32), public share (uint32 length and bytes), big-endian. It calls `stark_judge_dealing_chain`.
+- Output: 32 bytes, 1 when the dealer is at fault, 2 when the complainer is, 0 when the complaint cannot be judged.
+- Gas: 8,000,000 + 32 per input byte. About 0.2 s for two sets of two candidates at n = 4096, 0.3 s for two sets of
+  eight; a complaint about six sets of eight candidates comes to about 90 million gas with its calldata.
+- Test: `UniversitasDealingJudgePrecompiledContractTest`, against the vectors made by `complaint-vector`, on which the
+  TypeScript judge gives the same verdicts.
+
 ## Build
 
 Needs JDK 25.

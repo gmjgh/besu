@@ -38,6 +38,7 @@ import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration.WorldUpdaterMode;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.UniversitasBallotProofPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.UniversitasDealingJudgePrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasPartialProofPrecompiledContract;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
@@ -412,6 +413,10 @@ public class ProtocolSpecBuilder {
           precompileContractRegistry.put(
               Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(1L)),
               new UniversitasPartialProofPrecompiledContract(gasCalculator));
+          // the judge of complaints about dealers sits at the address after that (0xBA13)
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(2L)),
+              new UniversitasDealingJudgePrecompiledContract(gasCalculator));
         });
     final MessageCallProcessor messageCallProcessor =
         messageCallProcessorBuilder.apply(evm, precompileContractRegistry);

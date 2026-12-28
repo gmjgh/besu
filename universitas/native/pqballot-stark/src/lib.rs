@@ -297,7 +297,7 @@ pub fn crs_seed(p: &Params) -> [u8; 32] {
 }
 
 /// The CRS matrix A for one parameter set, expanded once and kept (128 MiB for n = 4096).
-fn crs_matrix(p: &Params) -> std::sync::Arc<Vec<u64>> {
+pub(crate) fn crs_matrix(p: &Params) -> std::sync::Arc<Vec<u64>> {
     use std::sync::{Arc, Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<Vec<([u8; 48], Arc<Vec<u64>>)>>> = OnceLock::new();
     let key = p.to_bytes();
@@ -559,7 +559,7 @@ pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s:
 pub const MAX_SLOTS: usize = 64;
 pub const MAX_PROOF_BYTES: usize = 1 << 20;
 /// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
 /// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
@@ -726,6 +726,7 @@ mod tests {
 }
 
 pub mod partial;
+pub mod complaint;
 pub use partial::{prove_partial, verify_partial, verify_partial_chain};
 
 // ---------------------------------------------------------------- C ABI (WebAssembly and native libraries)
@@ -828,6 +829,14 @@ pub unsafe extern "C" fn stark_verify_partial_chain(params: *const u8, key: *con
     let p = Params::from_bytes(slice(params, 48));
     let trustee: [u8; 20] = slice(trustee, 20).try_into().unwrap();
     result(verify_partial_chain(&p, slice(key, key_len), slice(ct, ct_len), slice(d, d_len), slice(proof, proof_len), election, &trustee, set_mask, allow_dev == 1).map(|_| Vec::new()))
+}
+
+/// The chain's judge of a complaint about a dealer (see `complaint::judge_chain`): the result body is one byte, 1 when
+/// the dealer is at fault and 2 when the complainer is; an error when the complaint cannot be judged.
+#[no_mangle]
+pub unsafe extern "C" fn stark_judge_dealing_chain(params: *const u8, input: *const u8, input_len: usize, allow_dev: u32) -> *mut u8 {
+    let p = Params::from_bytes(slice(params, 48));
+    result(complaint::judge_chain(&p, slice(input, input_len), allow_dev == 1).map(|v| vec![v]))
 }
 
 /// Proofs made by a prover that does not follow `prove_ballot`.
