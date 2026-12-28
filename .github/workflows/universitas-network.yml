@@ -90,6 +90,7 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/net/node*.log "$RESULTS/" 2>/dev/null || true
+          for f in votes encrypted blocks faults; do [ -f "$RESULTS/$f.json" ] && echo "RESULT $f $(jq -c . "$RESULTS/$f.json")"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
