@@ -37,9 +37,11 @@ import org.hyperledger.besu.evm.gascalculator.GasCalculator;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
 import org.hyperledger.besu.evm.internal.EvmConfiguration.WorldUpdaterMode;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
+import org.hyperledger.besu.evm.precompile.UniversitasAnonymousBallotPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasBallotProofPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasDealingJudgePrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasPartialProofPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.UniversitasPoseidon2PrecompiledContract;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
 import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 
@@ -417,6 +419,14 @@ public class ProtocolSpecBuilder {
           precompileContractRegistry.put(
               Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(2L)),
               new UniversitasDealingJudgePrecompiledContract(gasCalculator));
+          // anonymous (hidden-weight) ballots at 0xBA14, and the Poseidon2 hash of their voter
+          // trees at 0xBA15
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(3L)),
+              new UniversitasAnonymousBallotPrecompiledContract(gasCalculator));
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(4L)),
+              new UniversitasPoseidon2PrecompiledContract(gasCalculator));
         });
     final MessageCallProcessor messageCallProcessor =
         messageCallProcessorBuilder.apply(evm, precompileContractRegistry);

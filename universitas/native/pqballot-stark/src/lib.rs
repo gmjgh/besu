@@ -33,7 +33,7 @@ use p3_matrix::dense::RowMajorMatrix;
 use p3_merkle_tree::MerkleTreeHidingMmcs;
 use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, SerializingHasher};
 use p3_uni_stark::{prove, verify, Proof, StarkConfig};
-use pqballot_wasm::{decode_ciphertext, decode_public_key, encode_ciphertext, expand_row, Bits, Params, PublicKey};
+use pqballot_wasm::{decode_public_key, encode_ciphertext, expand_row, Bits, Params, PublicKey};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use sha3::digest::{ExtendableOutput, Update, XofReader};
@@ -205,13 +205,21 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for BallotAir {
 struct Layout {
     n: usize,
     slots: usize,
+    /// Rows for the weight-class selector of anonymous ballots (anon.rs), between m and rho; 0 otherwise.
+    groups: usize,
     height: usize,
 }
 
 impl Layout {
     fn new(n: usize, slots: usize) -> Self {
-        let used = 2 * n + 2 * slots + RHO_LEN;
-        Layout { n, slots, height: (used + 1).next_power_of_two() }
+        Self::with_groups(n, slots, 0)
+    }
+    fn with_groups(n: usize, slots: usize, groups: usize) -> Self {
+        let used = 2 * n + 2 * slots + groups + RHO_LEN;
+        Layout { n, slots, groups, height: (used + 1).next_power_of_two() }
+    }
+    fn grp(&self) -> usize {
+        2 * self.n + 2 * self.slots
     }
     fn e1(&self) -> usize {
         self.n
@@ -223,7 +231,7 @@ impl Layout {
         2 * self.n + self.slots
     }
     fn rho(&self) -> usize {
-        2 * self.n + 2 * self.slots
+        2 * self.n + 2 * self.slots + self.groups
     }
 }
 
@@ -456,35 +464,7 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
     }
     let lay = Layout::new(n, l);
     let mut rng = StdRng::from_seed(seed);
-    let mut random = vec![0u8; pqballot_wasm::encrypt_random_len(p, l) + RHO_LEN];
-    rng.fill_bytes(&mut random);
-    let mut bits = Bits::new(&random);
-    let r = bits.cbd(n, p.eta_s);
-    let e1 = bits.cbd(n, p.eta_e);
-    let e2 = bits.cbd(l, p.eta_e);
-    let rho = bits.cbd(RHO_LEN, 1);
-
-    // encryption with exactly this witness
-    let q = p.q;
-    let fs = |v: i32| if v >= 0 { v as u128 } else { q - (-v) as u128 };
-    let mut c1: Vec<u128> = e1.iter().map(|&x| fs(x)).collect();
-    let mut c2: Vec<u128> = (0..l).map(|s| (fs(e2[s]) + p.delta() * m[s]) % q).collect();
-    let mut row = Vec::with_capacity(n);
-    for i in 0..n {
-        if r[i] == 0 {
-            continue;
-        }
-        expand_row(&pk.seed, i as u32, p, &mut row);
-        let neg = r[i] < 0;
-        for j in 0..n {
-            c1[j] = if neg { (c1[j] + q - row[j]) % q } else { (c1[j] + row[j]) % q };
-        }
-        for s in 0..l {
-            let b = pk.b[i * l + s];
-            c2[s] = if neg { (c2[s] + q - b) % q } else { (c2[s] + b) % q };
-        }
-    }
-    let ciphertext = encode_ciphertext(&c1, &c2, p);
+    let Encryption { ciphertext, c1, c2, r, e1, e2, rho } = encrypt_with_witness(p, &pk, m, &mut rng);
 
     // the witness vector u, row by row
     let mut u = vec![0i32; lay.height];
@@ -544,6 +524,50 @@ pub fn prove_plaintext(p: &Params, pk_bytes: &[u8], m: &[u128], election: u64, v
     Ok((ciphertext, bytes))
 }
 
+/// A ciphertext together with the witness that made it.
+struct Encryption {
+    ciphertext: Vec<u8>,
+    c1: Vec<u128>,
+    c2: Vec<u128>,
+    r: Vec<i32>,
+    e1: Vec<i32>,
+    e2: Vec<i32>,
+    rho: Vec<i32>,
+}
+
+/// Samples r, e1, e2 and the commitment randomness rho from `rng` and encrypts `m` with exactly them.
+fn encrypt_with_witness(p: &Params, pk: &PublicKey, m: &[u128], rng: &mut StdRng) -> Encryption {
+    let (n, l) = (p.n, pk.slots);
+    let mut random = vec![0u8; pqballot_wasm::encrypt_random_len(p, l) + RHO_LEN];
+    rng.fill_bytes(&mut random);
+    let mut bits = Bits::new(&random);
+    let r = bits.cbd(n, p.eta_s);
+    let e1 = bits.cbd(n, p.eta_e);
+    let e2 = bits.cbd(l, p.eta_e);
+    let rho = bits.cbd(RHO_LEN, 1);
+    let q = p.q;
+    let fs = |v: i32| if v >= 0 { v as u128 } else { q - (-v) as u128 };
+    let mut c1: Vec<u128> = e1.iter().map(|&x| fs(x)).collect();
+    let mut c2: Vec<u128> = (0..l).map(|s| (fs(e2[s]) + p.delta() * m[s]) % q).collect();
+    let mut row = Vec::with_capacity(n);
+    for i in 0..n {
+        if r[i] == 0 {
+            continue;
+        }
+        expand_row(&pk.seed, i as u32, p, &mut row);
+        let neg = r[i] < 0;
+        for j in 0..n {
+            c1[j] = if neg { (c1[j] + q - row[j]) % q } else { (c1[j] + row[j]) % q };
+        }
+        for s in 0..l {
+            let b = pk.b[i * l + s];
+            c2[s] = if neg { (c2[s] + q - b) % q } else { (c2[s] + b) % q };
+        }
+    }
+    let ciphertext = encode_ciphertext(&c1, &c2, p);
+    Encryption { ciphertext, c1, c2, r, e1, e2, rho }
+}
+
 fn public_values(sums: &[Val; NUM_ALPHAS], h: &[Val], voter: &[u8; 20], election: u64) -> Vec<Val> {
     let mut pv = sums.to_vec();
     pv.extend_from_slice(h);
@@ -559,7 +583,7 @@ pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s:
 pub const MAX_SLOTS: usize = 64;
 pub const MAX_PROOF_BYTES: usize = 1 << 20;
 /// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
 /// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
@@ -708,7 +732,7 @@ mod tests {
         let mut fr = vec![0u8; pqballot_wasm::partial_random_len(2)];
         rng.fill_bytes(&mut fr);
         let d = pqballot_wasm::partial_decrypt(&p, &secret, &sum, &fr).unwrap();
-        let (_, c2) = decode_ciphertext(&sum, &p);
+        let (_, c2) = pqballot_wasm::decode_ciphertext(&sum, &p);
         let k = p.k();
         let totals: Vec<u128> = (0..2)
             .map(|s| {
@@ -727,6 +751,7 @@ mod tests {
 
 pub mod partial;
 pub mod complaint;
+pub mod anon;
 pub use partial::{prove_partial, verify_partial, verify_partial_chain};
 
 // ---------------------------------------------------------------- C ABI (WebAssembly and native libraries)
