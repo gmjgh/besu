@@ -1,6 +1,6 @@
 name: universitas-network
 # Four Universitas validators (QBFT, 2-second blocks) on one runner, the governrule_contracts deployment, and the
-# thesis's measurements: free relayed votes, a proven encrypted election at the chain's parameters, block times and
+# thesis's measurements: free relayed votes, a proven encrypted election and an anonymous one at the chain's parameters, block times and
 # what happens when one and then two validators stop. The figures are in the job summary and the artifact.
 # DEVNET ONLY: anvil's public development keys.
 on:
@@ -75,6 +75,12 @@ jobs:
           set -o pipefail
           RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/encrypted.json \
             npx tsx bench/encrypted-network.ts 2>&1 | cut -c1-400 | tail -60
+      - name: An anonymous election (hidden voter weights) at the chain's parameters
+        working-directory: governrule/apps/api
+        run: |
+          set -o pipefail
+          RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/anonymous.json \
+            SETUP_SECONDS=300 VOTING_SECONDS=300 npx tsx bench/anonymous-network.ts 2>&1 | cut -c1-400 | tail -60
       - name: Block times so far
         run: python3 universitas/network/blocks.py "$RPC" "$RESULTS/blocks.json"
       - name: One validator down, then two, then both back
@@ -84,13 +90,13 @@ jobs:
         run: |
           {
             echo "## Universitas on 4 validators"
-            for f in votes encrypted blocks faults; do
+            for f in votes encrypted anonymous blocks faults; do
               [ -f "$RESULTS/$f.json" ] || continue
               echo "### $f"; echo '```json'; jq . "$RESULTS/$f.json" | head -120; echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/net/node*.log "$RESULTS/" 2>/dev/null || true
-          for f in votes encrypted blocks faults; do [ -f "$RESULTS/$f.json" ] && echo "RESULT $f $(jq -c . "$RESULTS/$f.json")"; done
+          for f in votes encrypted anonymous blocks faults; do [ -f "$RESULTS/$f.json" ] && echo "RESULT $f $(jq -c . "$RESULTS/$f.json")"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
