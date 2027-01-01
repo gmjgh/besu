@@ -118,7 +118,8 @@ class UniversitasAnonymousBallotPrecompiledContractTest {
     replayed[replayed.length - 1] = 1; // the chain already holds a ballot for this nullifier
     assertThat(check(input(election, nullifier, replayed, ciphertext, proof))).isNotNull();
     final byte[] moreCandidates = statement.clone();
-    moreCandidates[moreCandidates.length - 5] = (byte) (moreCandidates[moreCandidates.length - 5] + 1);
+    moreCandidates[moreCandidates.length - 5] =
+        (byte) (moreCandidates[moreCandidates.length - 5] + 1);
     assertThat(check(input(election, nullifier, moreCandidates, ciphertext, proof))).isNotNull();
     final byte[] otherCiphertext = ciphertext.clone();
     otherCiphertext[100] ^= 1;
