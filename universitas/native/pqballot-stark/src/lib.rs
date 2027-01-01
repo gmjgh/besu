@@ -583,7 +583,7 @@ pub const DEV_PARAMS: Params = Params { n: 64, q: GOLDILOCKS, t: 1 << 20, eta_s:
 pub const MAX_SLOTS: usize = 64;
 pub const MAX_PROOF_BYTES: usize = 1 << 20;
 /// Bumped whenever the verifier's verdicts could change; the Besu precompile refuses another version.
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// The verification the chain runs. Unlike `verify_ballot`, it refuses everything but the fixed parameter sets,
 /// keys made with the CRS seed, 1 to MAX_SLOTS candidates and inputs of exactly the right size, and it checks the
@@ -752,6 +752,7 @@ mod tests {
 pub mod partial;
 pub mod complaint;
 pub mod anon;
+pub mod hidden;
 pub use partial::{prove_partial, verify_partial, verify_partial_chain};
 
 // ---------------------------------------------------------------- C ABI (WebAssembly and native libraries)

@@ -65,3 +65,7 @@ path = "src/poseidon2_vectors.rs"
 [[bin]]
 name = "anon-vector"
 path = "src/anon_vector.rs"
+
+[[bin]]
+name = "hidden-vector"
+path = "src/hidden_vector.rs"

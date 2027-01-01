@@ -27,7 +27,7 @@ use super::*;
 /// Slots in one proof. Each slot adds 2n rows (8,192 for n = 4096).
 pub const SLOTS_PER_PROOF: usize = 2;
 /// Bits per signed digit of the flooding noise (the AIR's small rows hold |u| <= 31).
-const DIGIT_BITS: u32 = 5;
+pub(crate) const DIGIT_BITS: u32 = 5;
 /// Largest proof bundle the chain accepts: 32 chunks of about 330 KiB for 64 candidates.
 pub const MAX_PARTIAL_PROOF_BYTES: usize = 16 << 20;
 
@@ -63,7 +63,7 @@ struct Bundle {
     chunks: Vec<Envelope>,
 }
 
-fn check_partial_params(p: &Params) -> Result<usize, String> {
+pub(crate) fn check_partial_params(p: &Params) -> Result<usize, String> {
     check_params(p)?;
     if p.flood_bits == 0 || p.flood_bits % DIGIT_BITS != 0 {
         return Err("partial decryption proofs need flood bits divisible by 5".into());
@@ -72,7 +72,7 @@ fn check_partial_params(p: &Params) -> Result<usize, String> {
 }
 
 /// Calls `f(i, row_i)` for every row of A, from the chain's in-memory CRS matrix when it applies.
-fn rows_of_a(p: &Params, seed: &[u8], mut f: impl FnMut(usize, &[u64])) {
+pub(crate) fn rows_of_a(p: &Params, seed: &[u8], mut f: impl FnMut(usize, &[u64])) {
     let cached = cfg!(not(target_arch = "wasm32"))
         && (p.to_bytes() == CHAIN_PARAMS.to_bytes() || p.to_bytes() == DEV_PARAMS.to_bytes())
         && seed == crs_seed(p).as_slice();
@@ -121,7 +121,7 @@ fn partial_alphas(p: &Params, key_bytes: &[u8], h: &[Val], ciphertext: &[u8], d_
 }
 
 /// v_j(alpha) = sum_i alpha^i A_ij + alpha^n c1_j for each alpha, in one pass over A.
-fn column_weights(p: &Params, seed: &[u8], alphas: [Val; NUM_ALPHAS], c1: &[u128]) -> [Vec<Val>; NUM_ALPHAS] {
+pub(crate) fn column_weights(p: &Params, seed: &[u8], alphas: [Val; NUM_ALPHAS], c1: &[u128]) -> [Vec<Val>; NUM_ALPHAS] {
     let n = p.n;
     let mut v: [Vec<Val>; NUM_ALPHAS] = std::array::from_fn(|_| vec![Val::ZERO; n]);
     let mut pow = [Val::ONE; NUM_ALPHAS];
@@ -195,11 +195,11 @@ fn build_partial_air(p: &Params, pk: &PublicKey, lay: &PLayout, first: usize, al
     (BallotAir { periodic }, sums)
 }
 
-fn centered(x: u128, q: u128) -> i128 {
+pub(crate) fn centered(x: u128, q: u128) -> i128 {
     if x > q / 2 { x as i128 - q as i128 } else { x as i128 }
 }
 
-fn decode_secret(p: &Params, secret: &[u8]) -> Result<(usize, Vec<i32>), String> {
+pub(crate) fn decode_secret(p: &Params, secret: &[u8]) -> Result<(usize, Vec<i32>), String> {
     let parts = pqballot_wasm::try_unpack(secret).ok_or("malformed secret share")?;
     if parts.len() != 3 || parts[1].len() != 4 {
         return Err("malformed secret share".into());

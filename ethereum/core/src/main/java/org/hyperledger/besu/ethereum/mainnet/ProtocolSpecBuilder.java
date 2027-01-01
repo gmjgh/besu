@@ -40,6 +40,8 @@ import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.UniversitasAnonymousBallotPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasBallotProofPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasDealingJudgePrecompiledContract;
+import org.hyperledger.besu.evm.precompile.UniversitasHiddenPartialPrecompiledContract;
+import org.hyperledger.besu.evm.precompile.UniversitasOutcomePrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasPartialProofPrecompiledContract;
 import org.hyperledger.besu.evm.precompile.UniversitasPoseidon2PrecompiledContract;
 import org.hyperledger.besu.evm.processor.ContractCreationProcessor;
@@ -427,6 +429,13 @@ public class ProtocolSpecBuilder {
           precompileContractRegistry.put(
               Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(4L)),
               new UniversitasPoseidon2PrecompiledContract(gasCalculator));
+          // hidden results: committed partial decryptions at 0xBA16, outcomes at 0xBA17
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(5L)),
+              new UniversitasHiddenPartialPrecompiledContract(gasCalculator));
+          precompileContractRegistry.put(
+              Address.extract(UInt256.fromBytes(Bytes32.leftPad(address.getBytes())).add(6L)),
+              new UniversitasOutcomePrecompiledContract(gasCalculator));
         });
     final MessageCallProcessor messageCallProcessor =
         messageCallProcessorBuilder.apply(evm, precompileContractRegistry);

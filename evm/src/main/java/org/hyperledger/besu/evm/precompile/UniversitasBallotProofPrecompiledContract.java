@@ -64,7 +64,7 @@ public class UniversitasBallotProofPrecompiledContract extends AbstractPrecompil
   private static final int HEADER = 48 + 8 + 20 + 1;
 
   /** The ABI version of libpqballot_stark this precompile was written for. */
-  public static final int EXPECTED_ABI_VERSION = 7;
+  public static final int EXPECTED_ABI_VERSION = 8;
 
   /**
    * Gas for one verification: about 0.15 s of one core at n = 4096 with A in memory, priced at

@@ -51,7 +51,7 @@ pub const ANON_VERSION: u8 = 3;
 pub const DOM_LEAF: u64 = 0x4c45_4146; // "LEAF"
 pub const DOM_NULLIFIER: u64 = 0x4e55_4c4c; // "NULL"
 
-const ROUND_ROWS: usize = 32;
+pub(crate) const ROUND_ROWS: usize = 32;
 const PERMS: usize = 2 + DEPTH; // nullifier, leaf, then one per tree level
 const ROW_NUL_IN: usize = 0;
 const ROW_NUL_OUT: usize = ROUND_ROWS - 1;
@@ -68,16 +68,16 @@ fn sbox(x: Val) -> Val {
     x3 * x3 * x
 }
 
-fn external<R: PrimeCharacteristicRing>(s: &mut [R; 8]) {
+pub(crate) fn external<R: PrimeCharacteristicRing>(s: &mut [R; 8]) {
     <GenericPoseidon2LinearLayersGoldilocks as GenericPoseidon2LinearLayers<8>>::external_linear_layer(s);
 }
 
-fn internal<R: PrimeCharacteristicRing>(s: &mut [R; 8]) {
+pub(crate) fn internal<R: PrimeCharacteristicRing>(s: &mut [R; 8]) {
     <GenericPoseidon2LinearLayersGoldilocks as GenericPoseidon2LinearLayers<8>>::internal_linear_layer(s);
 }
 
 /// Round constant of lane `k` for the transition out of row offset `o` (0..32) of a permutation.
-fn round_constant(o: usize, k: usize) -> Val {
+pub(crate) fn round_constant(o: usize, k: usize) -> Val {
     match o {
         1..=4 => GOLDILOCKS_POSEIDON2_RC_8_EXTERNAL_INITIAL[o - 1][k],
         5..=26 if k == 0 => GOLDILOCKS_POSEIDON2_RC_8_INTERNAL[o - 5],
@@ -87,14 +87,14 @@ fn round_constant(o: usize, k: usize) -> Val {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Step {
+pub(crate) enum Step {
     Init,
     Full,
     Partial,
     None,
 }
 
-fn step(o: usize) -> Step {
+pub(crate) fn step(o: usize) -> Step {
     match o {
         0 => Step::Init,
         1..=4 | 27..=30 => Step::Full,
@@ -104,7 +104,7 @@ fn step(o: usize) -> Step {
 }
 
 /// The 32 states of one permutation, row by row (the last is the output).
-fn permutation_rows(input: [Val; 8]) -> Vec<[Val; 8]> {
+pub(crate) fn permutation_rows(input: [Val; 8]) -> Vec<[Val; 8]> {
     let mut rows = Vec::with_capacity(ROUND_ROWS);
     let mut s = input;
     rows.push(s);
@@ -492,7 +492,7 @@ fn layout(n: usize, slots: usize) -> Layout {
     lay
 }
 
-fn row_selector(height: usize, rows: impl Iterator<Item = usize>) -> Vec<Val> {
+pub(crate) fn row_selector(height: usize, rows: impl Iterator<Item = usize>) -> Vec<Val> {
     let mut v = vec![Val::ZERO; height];
     for r in rows {
         v[r] = Val::ONE;
