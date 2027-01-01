@@ -89,6 +89,18 @@ jobs:
             --private-key "$ADMIN_KEY" --gas-price $ONE_GWEI --priority-gas-price $ONE_GWEI --rpc-url "$RPC" | grep -E "^status"
           RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/anonymous.json \
             RELAYER_KEY=$ELECTION_RELAYER_KEY SETUP_SECONDS=300 VOTING_SECONDS=300 npx tsx bench/anonymous-network.ts 2>&1 | cut -c1-400 | tail -60
+      - name: An anonymous election with a hidden result (only the outcome is published)
+        working-directory: governrule/apps/api
+        run: |
+          set -o pipefail
+          ELECTION_RELAYER_KEY=0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6
+          NOW=$(cast block latest -f timestamp --rpc-url "$RPC")
+          cast send 0x0000000000000000000000000000000000e7e000 \
+            "grantAllowance(address,uint64,uint64,uint64,uint64,string)" \
+            "$(cast wallet address "$ELECTION_RELAYER_KEY")" 250000000 60000000 "$NOW" "$((NOW + 7200))" "network benchmark hidden-result election" \
+            --private-key "$ADMIN_KEY" --gas-price $ONE_GWEI --priority-gas-price $ONE_GWEI --rpc-url "$RPC" | grep -E "^status"
+          RPC_URL=$RPC DEPLOYMENT_FILE=../../deployments/72028.json GAS_PRICE=$ONE_GWEI RESULT_FILE=$RESULTS/hidden.json HIDDEN=1 \
+            RELAYER_KEY=$ELECTION_RELAYER_KEY SETUP_SECONDS=300 VOTING_SECONDS=300 npx tsx bench/anonymous-network.ts 2>&1 | cut -c1-400 | tail -60
       - name: Block times so far
         run: python3 universitas/network/blocks.py "$RPC" "$RESULTS/blocks.json"
       - name: One validator down, then two, then both back
@@ -98,13 +110,13 @@ jobs:
         run: |
           {
             echo "## Universitas on 4 validators"
-            for f in votes encrypted anonymous blocks faults; do
+            for f in votes encrypted anonymous hidden blocks faults; do
               [ -f "$RESULTS/$f.json" ] || continue
               echo "### $f"; echo '```json'; jq . "$RESULTS/$f.json" | head -120; echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
           cp "$RUNNER_TEMP"/net/node*.log "$RESULTS/" 2>/dev/null || true
-          for f in votes encrypted anonymous blocks faults; do [ -f "$RESULTS/$f.json" ] && echo "RESULT $f $(jq -c . "$RESULTS/$f.json")"; done
+          for f in votes encrypted anonymous hidden blocks faults; do [ -f "$RESULTS/$f.json" ] && echo "RESULT $f $(jq -c . "$RESULTS/$f.json")"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
