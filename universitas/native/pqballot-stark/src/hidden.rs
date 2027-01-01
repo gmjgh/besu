@@ -27,14 +27,21 @@ use super::*;
 pub const DOM_PARTIAL: u64 = 0x5041_5254; // "PART"
 /// Envelope version of a committed partial decryption and of an outcome proof.
 pub const HIDDEN_VERSION: u8 = 1;
-/// The decrypted sum's noise must stay below 2^NOISE_BITS, as the public result check requires (section 15).
-pub const NOISE_BITS: usize = 42;
+/// The outcome proof accepts decryption noise in [-2^NOISE_BITS, 2^NOISE_BITS). That window is 2^12 wider than
+/// Delta = 2^44 - 2^12, so a total is unique only while |noise| < 2^43 - 2^12. The cap on partials
+/// (MAX_DECRYPTION_SETS) guarantees it whatever the trustees do: each partial's proof bounds its flooding noise below
+/// 2^40, so 6 partials move a total by less than 6 * 2^40, and the ballots' own noise stays below 1.6 * 2^40 with
+/// precision < 2^20 (spec, section 20.5). So every honest sum fits the window, and no group of trustees can
+/// either push a total out of it or make it decode to another total.
+pub const NOISE_BITS: usize = 43;
+/// Most partial decryptions (trustees, or sets for k-of-m) an election may have; EncryptedElection.MAX_SETS.
+pub const MAX_DECRYPTION_SETS: usize = 6;
 /// Bits of a total (the plaintext modulus t = 2^20).
 const T_BITS: usize = 20;
 /// Bits of a checked difference (quorum products stay below 2^35).
 const R_BITS: usize = 40;
-/// Most partial decryptions (trustees, or sets for k-of-m) an outcome proof sums.
-pub const MAX_SETS: usize = 64;
+/// Most partial decryptions an outcome proof sums: the election's cap, which the soundness argument needs.
+pub const MAX_SETS: usize = MAX_DECRYPTION_SETS;
 /// BPS of EncryptedElection (turnout in basis points).
 const BPS: u64 = 10_000;
 
@@ -868,6 +875,9 @@ fn build_tally_air(p: &Params, c2: &[u128], election: u64, st: &TallyStatement, 
                 let r = lay.slot(l);
                 if l == first || l == second {
                     zero(&mut per, r, is_winner_total);
+                } else if l < second {
+                    // first and second are the two lowest tied indexes: every other index below second is short of TW
+                    range(&mut per, r, [one, -one, nil, nil, -one]); // TW - T - 1 >= 0
                 } else {
                     range(&mut per, r, [one, -one, nil, nil, nil]); // TW - T >= 0
                 }
@@ -1360,4 +1370,101 @@ mod tests {
         assert_ne!(st_bad.sets[0].1, st.sets[0].1);
         assert!(verify_outcome(&p, &sum, &TallyStatement { outcome: st_bad.outcome, ..st.clone() }, &proof_bad, 9).is_err());
     }
+
+    /// `shares` trustee shares (k = m), a sum encrypting `totals`, and each trustee's partial with its flooding noise
+    /// pushed to the proof's bound: -(2^40 - 1) on slot 0 and +(2^40 - 1) on slot 1. This is the worst any group of
+    /// trustees can do within their proofs (the review of January 1, 2027).
+    fn worst_case(totals: &[u128], shares: usize, seed: u64, shift: bool) -> (Params, Vec<u8>, Vec<Opening>, Vec<Opening>) {
+        let p = DEV_PARAMS;
+        let slots = totals.len();
+        let mut rng = StdRng::seed_from_u64(seed);
+        let keys: Vec<(Vec<u8>, Vec<u8>)> = (0..shares)
+            .map(|_| {
+                let mut r = vec![0u8; keygen_random_len(&p, slots)];
+                rng.fill_bytes(&mut r);
+                keygen_share(&p, &crs_seed(&p), slots, &r)
+            })
+            .collect();
+        let mut pk = pqballot_wasm::decode_public_key(&keys[0].1, &p);
+        for k in &keys[1..] {
+            let o = pqballot_wasm::decode_public_key(&k.1, &p);
+            for (x, y) in pk.b.iter_mut().zip(&o.b) {
+                *x = (*x + *y) % p.q;
+            }
+        }
+        let mut r = vec![0u8; pqballot_wasm::encrypt_random_len(&p, slots)];
+        rng.fill_bytes(&mut r);
+        let sum = tally_add(&p, None, &pqballot_wasm::encrypt(&p, &pk, totals, &r), 1).unwrap();
+        let (c1, _) = pqballot_wasm::try_decode_ciphertext(&sum, &p).unwrap();
+        let bound: i128 = (1i128 << 40) - 1;
+        let (mut shifted, mut honest) = (Vec::new(), Vec::new());
+        for (i, (secret, key)) in keys.iter().enumerate() {
+            let mut fr = vec![0u8; partial_random_len(slots)];
+            rng.fill_bytes(&mut fr);
+            let h = partial_decrypt(&p, secret, &sum, &fr).unwrap();
+            let (_, sk) = decode_secret(&p, secret).unwrap();
+            let mut d = pqballot_wasm::try_from_bytes(&h, slots, &p).unwrap();
+            for l in 0..if shift { 2 } else { 0 } {
+                let mut acc: u128 = 0;
+                for j in 0..p.n {
+                    match sk[j * slots + l] {
+                        1 => acc = (acc + c1[j]) % p.q,
+                        -1 => acc = (acc + p.q - c1[j]) % p.q,
+                        _ => {}
+                    }
+                }
+                let f = if l == 0 { -bound } else { bound };
+                d[l] = ((acc as i128 + f).rem_euclid(p.q as i128)) as u128;
+            }
+            let partial: Vec<u8> = d.iter().flat_map(|v| v.to_be_bytes()[16 - p.k()..].to_vec()).collect();
+            let trustee = [0x40 + i as u8; 20];
+            let hp = prove_hidden_partial(&p, secret, key, &sum, &partial, 42, &trustee, i as u32, [i as u8 + 9; 32]).unwrap();
+            verify_hidden_partial_chain(&p, key, &sum, &hp.commitments.concat(), &hp.proof, 42, &trustee, i as u32, true).unwrap();
+            shifted.push(Opening { key_id: i as u32, partial, salts: hp.salts.clone() });
+            honest.push(Opening { key_id: i as u32, partial: h, salts: hp.salts });
+        }
+        (p, sum, shifted, honest)
+    }
+
+    #[test]
+    fn trustees_at_the_noise_bound_can_neither_move_nor_block_the_outcome() {
+        // candidate 1 wins by one point; six partials, every one at the bound, move slot 0 up and slot 1 down by
+        // almost 6 * 2^40, which stays inside the window and short of a whole point (Delta = 2^44 - 2^12)
+        let (p, sum, shifted, honest) = worst_case(&[300, 301, 650], MAX_DECRYPTION_SETS, 77, true);
+        assert_eq!(decide(&p, &sum, &honest, 1000, 5000).unwrap().1, Outcome::Decided { winner: 1 });
+        let (totals, outcome) = decide(&p, &sum, &shifted, 1000, 5000).unwrap();
+        assert_eq!((totals, outcome), (vec![300, 301, 650], Outcome::Decided { winner: 1 }));
+        let (st, proof) = prove_outcome(&p, &sum, &shifted, 42, 1000, 1000, 5000, [5; 32]).unwrap();
+        assert_eq!(st.outcome, Outcome::Decided { winner: 1 });
+        verify_outcome_chain(&p, &sum, &st.to_bytes(), &proof, 42, true).unwrap();
+    }
+
+    #[test]
+    fn more_partials_than_the_cap_are_refused() {
+        let (p, sum, shifted, _) = worst_case(&[300, 301, 650], MAX_DECRYPTION_SETS + 1, 78, true);
+        assert!(prove_outcome(&p, &sum, &shifted, 42, 1000, 1000, 5000, [5; 32]).is_err());
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a debug build refuses to prove broken constraints; run with --release")]
+    fn a_tie_names_the_two_lowest_tied_candidates() {
+        // three candidates all at 200: the tie is (0, 1), and a prover who claims (1, 2) cannot prove it
+        let (p, sum, openings, _) = worst_case(&[200, 200, 200, 650], 2, 31, false);
+        let (st, proof) = prove_outcome(&p, &sum, &openings, 42, 1000, 1000, 5000, [3; 32]).unwrap();
+        assert_eq!(st.outcome, Outcome::Tie { first: 0, second: 1 });
+        verify_outcome(&p, &sum, &st, &proof, 42).unwrap();
+        let lie = TallyStatement { outcome: Outcome::Tie { first: 1, second: 2 }, ..st.clone() };
+        let (_, c2) = pqballot_wasm::try_decode_ciphertext(&sum, &p).unwrap();
+        let lay = TallyLayout::new(4, 2);
+        let air = build_tally_air(&p, &c2, 42, &lie, &lay).unwrap();
+        let ds: Vec<Vec<u128>> = openings.iter().map(|o| pqballot_wasm::try_from_bytes(&o.partial, 4, &p).unwrap()).collect();
+        let trace = tally_trace(&air, &lay, &openings, &ds, &[200, 200, 200, 650], 42);
+        let pv = lie.digest(&p, &sum, 42).to_vec();
+        let proved = std::panic::catch_unwind(|| prove(&config([1; 32], [2; 32]), &air, trace, &pv));
+        if let Ok(Ok(proof)) = proved {
+            let bytes = postcard::to_allocvec(&(HIDDEN_VERSION, proof)).unwrap();
+            assert!(verify_outcome(&p, &sum, &lie, &bytes, 42).is_err());
+        }
+    }
 }
+
