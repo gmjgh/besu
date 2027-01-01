@@ -138,7 +138,7 @@ class GasExemptionPolicyTest {
     setExemption(true, 250_000, 0); // 100k gas limit each: two fit in a block, the third does not
     for (int i = 0; i < 2; i++) {
       assertThat(policy.check(world, tx, Wei.ZERO, 1000, 5).isValid()).isTrue();
-      policy.record(world, tx, 5);
+      policy.record(world, tx, Wei.ZERO, 1000, 5);
     }
     final var third = policy.check(world, tx, Wei.ZERO, 1000, 5);
     assertThat(third.isValid()).isFalse();
@@ -152,12 +152,70 @@ class GasExemptionPolicyTest {
     when(tx.getGasLimit()).thenReturn(4_000_000L);
     for (int block = 0; block < 12; block++) { // 48M in the first epoch
       assertThat(policy.check(world, tx, Wei.ZERO, 1000, block).isValid()).isTrue();
-      policy.record(world, tx, block);
+      policy.record(world, tx, Wei.ZERO, 1000, block);
     }
     final var over = policy.check(world, tx, Wei.ZERO, 1000, 12);
     assertThat(over.isValid()).isFalse();
     assertThat(over.getErrorMessage()).contains("per-epoch quota");
     assertThat(policy.check(world, tx, Wei.ZERO, 1000, 7200).isValid()).isTrue(); // next epoch
+  }
+
+  private void setAllowance(
+      final long remaining, final long gasPerBlock, final long validFrom, final long validUntil) {
+    final BigInteger packed =
+        BigInteger.valueOf(remaining)
+            .or(BigInteger.valueOf(gasPerBlock).shiftLeft(64))
+            .or(BigInteger.valueOf(validFrom).shiftLeft(128))
+            .or(BigInteger.valueOf(validUntil).shiftLeft(192));
+    storage.put(GasExemptionPolicy.allowanceSlot(SENDER), UInt256.valueOf(packed));
+  }
+
+  @Test
+  void allowanceSlotMatchesSolidityMappingLayout() {
+    // cast keccak $(cast abi-encode "f(address,uint256)" 0x1111111111111111111111111111111111111111
+    // 5)
+    assertThat(GasExemptionPolicy.allowanceSlot(SENDER))
+        .isEqualTo(
+            UInt256.fromHexString(
+                "0xe211e23e74ee2556989cb624831cd15e4324ec0f5e5d9a1c3ec21f309f497c8c"));
+  }
+
+  @Test
+  void allowanceTakesOverWhenTheQuotaIsUsedUp() {
+    setExemption(true, 250_000, 0); // two 100k transactions per block from the ordinary quota
+    setAllowance(350_000, 200_000, 900, 2000); // then at most two more from the allowance
+    for (int i = 0; i < 4; i++) {
+      assertThat(policy.check(world, tx, Wei.ZERO, 1000, 5).isValid()).isTrue();
+      policy.record(world, tx, Wei.ZERO, 1000, 5);
+    }
+    // the ordinary quota was used first, then the allowance: 150k left of it
+    assertThat(policy.readAllowance(world, SENDER).remaining()).isEqualTo(150_000L);
+    final var fifth = policy.check(world, tx, Wei.ZERO, 1000, 5);
+    assertThat(fifth.isValid()).isFalse();
+    assertThat(fifth.getErrorMessage()).contains("per-block cap");
+    // next block: the ordinary quota again, so the allowance is not touched
+    policy.record(world, tx, Wei.ZERO, 1000, 6);
+    assertThat(policy.readAllowance(world, SENDER).remaining()).isEqualTo(150_000L);
+    // outside its window the allowance gives nothing
+    policy.record(world, tx, Wei.ZERO, 1000, 7);
+    policy.record(world, tx, Wei.ZERO, 1000, 7);
+    assertThat(policy.check(world, tx, Wei.ZERO, 2001, 7).isValid()).isFalse();
+    assertThat(policy.check(world, tx, Wei.ZERO, 899, 7).isValid()).isFalse();
+    assertThat(policy.check(world, tx, Wei.ZERO, 2000, 7).isValid()).isTrue();
+  }
+
+  @Test
+  void allowanceCoversASenderWithoutAnExemption() {
+    setAllowance(150_000, 0, 0, 2000);
+    assertThat(policy.check(world, tx, Wei.ZERO, 1000, 5).isValid()).isTrue();
+    policy.record(world, tx, Wei.ZERO, 1000, 5);
+    assertThat(policy.readAllowance(world, SENDER).remaining()).isEqualTo(50_000L);
+    final var over = policy.check(world, tx, Wei.ZERO, 1000, 6);
+    assertThat(over.isValid()).isFalse();
+    assertThat(over.getErrorMessage()).contains("only 50000 gas left");
+    // paying senders never touch it
+    policy.record(world, tx, MIN_PRICE, 1000, 6);
+    assertThat(policy.readAllowance(world, SENDER).remaining()).isEqualTo(50_000L);
   }
 
   @Test

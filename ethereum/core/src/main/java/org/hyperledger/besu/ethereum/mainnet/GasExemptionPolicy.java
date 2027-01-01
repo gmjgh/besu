@@ -57,6 +57,7 @@ public final class GasExemptionPolicy {
 
   static final UInt256 DEFAULTS_SLOT = UInt256.ONE;
   static final UInt256 EXEMPTIONS_SLOT = UInt256.valueOf(2);
+  static final UInt256 ALLOWANCES_SLOT = UInt256.valueOf(5);
   private static final BigInteger U64_MASK = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
   private static final BigInteger U128_MASK =
       BigInteger.ONE.shiftLeft(128).subtract(BigInteger.ONE);
@@ -64,6 +65,19 @@ public final class GasExemptionPolicy {
       Bytes.wrap("universitas.gas-exemption.block-usage".getBytes(StandardCharsets.US_ASCII));
   private static final Bytes EPOCH_USAGE_TAG =
       Bytes.wrap("universitas.gas-exemption.epoch-usage".getBytes(StandardCharsets.US_ASCII));
+  private static final Bytes ALLOWANCE_BLOCK_USAGE_TAG =
+      Bytes.wrap(
+          "universitas.gas-exemption.allowance-block-usage".getBytes(StandardCharsets.US_ASCII));
+
+  /** Where a free transaction's gas comes from. */
+  enum Source {
+    /** the sender pays at least the minimum price */
+    PAID,
+    /** the sender's ordinary per-block and per-epoch quota */
+    QUOTA,
+    /** the sender's one-off allowance, granted by vote for a time window */
+    ALLOWANCE
+  }
 
   private final Address registry;
   private final Wei minGasPrice;
@@ -120,42 +134,69 @@ public final class GasExemptionPolicy {
       final Wei effectiveGasPrice,
       final long timestamp,
       final long blockNumber) {
+    return decide(world, transaction, effectiveGasPrice, timestamp, blockNumber).result();
+  }
+
+  private record Decision(Source source, ValidationResult<TransactionInvalidReason> result) {}
+
+  private Decision decide(
+      final WorldView world,
+      final Transaction transaction,
+      final Wei effectiveGasPrice,
+      final long timestamp,
+      final long blockNumber) {
     if (!isBelowMinimum(effectiveGasPrice)) {
-      return ValidationResult.valid();
+      return new Decision(Source.PAID, ValidationResult.valid());
     }
-    final Exemption exemption = read(world, transaction.getSender());
+    final Address sender = transaction.getSender();
+    final long gas = transaction.getGasLimit();
+    final Exemption exemption = read(world, sender);
+    String refusal = null;
     if (!exemption.activeAt(timestamp)) {
-      return ValidationResult.invalid(
-          TransactionInvalidReason.GAS_PRICE_TOO_LOW,
+      refusal =
           String.format(
               "gas price %s is below the network minimum %s and sender %s is not gas-exempt",
               effectiveGasPrice.toHumanReadableString(),
               minGasPrice.toHumanReadableString(),
-              transaction.getSender()));
-    }
-    final long gas = transaction.getGasLimit();
-    if (exemption.gasPerBlock() > 0) {
-      final long used = usage(world, transaction.getSender(), BLOCK_USAGE_TAG, blockNumber);
+              sender);
+    } else if (exemption.gasPerBlock() > 0) {
+      final long used = usage(world, sender, BLOCK_USAGE_TAG, blockNumber);
       if (gas > exemption.gasPerBlock() - Math.min(used, exemption.gasPerBlock())) {
-        return ValidationResult.invalid(
-            TransactionInvalidReason.GAS_PRICE_TOO_LOW,
+        refusal =
             String.format(
                 "gas-exempt sender %s exceeds its per-block quota: %d used + gas limit %d > %d",
-                transaction.getSender(), used, gas, exemption.gasPerBlock()));
+                sender, used, gas, exemption.gasPerBlock());
       }
     }
-    if (exemption.gasPerEpoch() > 0) {
-      final long used =
-          usage(world, transaction.getSender(), EPOCH_USAGE_TAG, epochOf(world, blockNumber));
+    if (refusal == null && exemption.gasPerEpoch() > 0) {
+      final long used = usage(world, sender, EPOCH_USAGE_TAG, epochOf(world, blockNumber));
       if (gas > exemption.gasPerEpoch() - Math.min(used, exemption.gasPerEpoch())) {
-        return ValidationResult.invalid(
-            TransactionInvalidReason.GAS_PRICE_TOO_LOW,
+        refusal =
             String.format(
                 "gas-exempt sender %s exceeds its per-epoch quota: %d used + gas limit %d > %d",
-                transaction.getSender(), used, gas, exemption.gasPerEpoch()));
+                sender, used, gas, exemption.gasPerEpoch());
       }
     }
-    return ValidationResult.valid();
+    if (refusal == null) {
+      return new Decision(Source.QUOTA, ValidationResult.valid());
+    }
+    // the ordinary quota refuses: an allowance granted by vote may still cover the transaction
+    final Allowance allowance = readAllowance(world, sender);
+    if (allowance.activeAt(timestamp) && gas <= allowance.remaining()) {
+      final long used = usage(world, sender, ALLOWANCE_BLOCK_USAGE_TAG, blockNumber);
+      if (allowance.gasPerBlock() == 0
+          || gas <= allowance.gasPerBlock() - Math.min(used, allowance.gasPerBlock())) {
+        return new Decision(Source.ALLOWANCE, ValidationResult.valid());
+      }
+      refusal +=
+          String.format(
+              "; its allowance's per-block cap is reached: %d used + gas limit %d > %d",
+              used, gas, allowance.gasPerBlock());
+    } else if (allowance.remaining() > 0 && allowance.activeAt(timestamp)) {
+      refusal += String.format("; its allowance has only %d gas left", allowance.remaining());
+    }
+    return new Decision(
+        null, ValidationResult.invalid(TransactionInvalidReason.GAS_PRICE_TOO_LOW, refusal));
   }
 
   /**
@@ -178,15 +219,31 @@ public final class GasExemptionPolicy {
    * @param blockNumber the number of the block the transaction goes into
    */
   public void record(
-      final WorldUpdater world, final Transaction transaction, final long blockNumber) {
+      final WorldUpdater world,
+      final Transaction transaction,
+      final Wei effectiveGasPrice,
+      final long timestamp,
+      final long blockNumber) {
+    final Source source =
+        decide(world, transaction, effectiveGasPrice, timestamp, blockNumber).source();
     final MutableAccount registryAccount = world.getAccount(registry);
-    if (registryAccount == null) {
+    if (registryAccount == null || source == null || source == Source.PAID) {
       return;
     }
     final Address sender = transaction.getSender();
     final long gas = transaction.getGasLimit();
-    add(registryAccount, usageSlot(sender, BLOCK_USAGE_TAG), blockNumber, gas);
-    add(registryAccount, usageSlot(sender, EPOCH_USAGE_TAG), epochOf(world, blockNumber), gas);
+    if (source == Source.QUOTA) {
+      add(registryAccount, usageSlot(sender, BLOCK_USAGE_TAG), blockNumber, gas);
+      add(registryAccount, usageSlot(sender, EPOCH_USAGE_TAG), epochOf(world, blockNumber), gas);
+      return;
+    }
+    // drawn from the allowance: lower what is left in the registry's own word, and count the block
+    final UInt256 slot = allowanceSlot(sender);
+    final BigInteger packed = registryAccount.getStorageValue(slot).toUnsignedBigInteger();
+    final long remaining = packed.and(U64_MASK).longValue();
+    final BigInteger left = BigInteger.valueOf(Math.max(0L, remaining - gas));
+    registryAccount.setStorageValue(slot, UInt256.valueOf(packed.andNot(U64_MASK).or(left)));
+    add(registryAccount, usageSlot(sender, ALLOWANCE_BLOCK_USAGE_TAG), blockNumber, gas);
   }
 
   private static void add(
@@ -271,6 +328,40 @@ public final class GasExemptionPolicy {
   }
 
   /**
+   * Reads a sender's allowance from the registry's storage.
+   *
+   * @param world state to read
+   * @param account the sender
+   * @return the decoded allowance (none when the registry is missing)
+   */
+  public Allowance readAllowance(final WorldView world, final Address account) {
+    final Account registryAccount = world.get(registry);
+    if (registryAccount == null) {
+      return Allowance.NONE;
+    }
+    final BigInteger packed =
+        registryAccount.getStorageValue(allowanceSlot(account)).toUnsignedBigInteger();
+    return new Allowance(
+        packed.and(U64_MASK).longValue(),
+        packed.shiftRight(64).and(U64_MASK).longValue(),
+        packed.shiftRight(128).and(U64_MASK).longValue(),
+        packed.shiftRight(192).and(U64_MASK).longValue());
+  }
+
+  /**
+   * Storage slot of {@code _allowances[account]}: keccak256(pad32(account) ++ pad32(5)).
+   *
+   * @param account the sender
+   * @return the slot key
+   */
+  public static UInt256 allowanceSlot(final Address account) {
+    final Bytes key =
+        Bytes.concatenate(
+            Bytes32.leftPad(account.getBytes()), Bytes32.leftPad(ALLOWANCES_SLOT.toBytes()));
+    return UInt256.fromBytes(Hash.hash(key).getBytes());
+  }
+
+  /**
    * Storage slot of {@code _exemptions[account]}: keccak256(pad32(account) ++ pad32(2)).
    *
    * @param account the sender
@@ -291,6 +382,30 @@ public final class GasExemptionPolicy {
    * @param gasPerEpoch gas a sender may use per epoch (0 means no limit)
    * @param validUntil unix time the exemption ends (0 means never)
    */
+  /**
+   * A decoded allowance: a one-off budget of free gas over a time window.
+   *
+   * @param remaining gas left
+   * @param gasPerBlock at most this much per block (0 means no cap)
+   * @param validFrom unix time it starts
+   * @param validUntil unix time it ends (inclusive)
+   */
+  public record Allowance(long remaining, long gasPerBlock, long validFrom, long validUntil) {
+    static final Allowance NONE = new Allowance(0, 0, 0, 0);
+
+    /**
+     * Whether the allowance applies at a block time.
+     *
+     * @param timestamp block timestamp
+     * @return true when some gas is left and the time is within the window
+     */
+    public boolean activeAt(final long timestamp) {
+      return remaining > 0
+          && Long.compareUnsigned(timestamp, validFrom) >= 0
+          && Long.compareUnsigned(timestamp, validUntil) <= 0;
+    }
+  }
+
   public record Exemption(boolean exempt, long gasPerBlock, long gasPerEpoch, long validUntil) {
     static final Exemption NONE = new Exemption(false, 0, 0, 0);
 
