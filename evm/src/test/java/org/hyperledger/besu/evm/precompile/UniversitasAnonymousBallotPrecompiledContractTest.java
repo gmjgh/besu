@@ -100,7 +100,8 @@ class UniversitasAnonymousBallotPrecompiledContractTest {
   void acceptsTheValidProofAndRejectsChangedInputs() {
     assumeTrue(
         UniversitasAnonymousBallotPrecompiledContract.loadNative(), "native verifier not built");
-    assertThat(statement).hasSize(1 + 36 * 2);
+    // two classes, then the candidate count and the ballot's position for its nullifier
+    assertThat(statement).hasSize(1 + 36 * 2 + 5);
     assertThat(check(input(election, nullifier, statement, ciphertext, proof))).isNull();
 
     final byte[] otherNullifier = nullifier.clone();
@@ -108,11 +109,17 @@ class UniversitasAnonymousBallotPrecompiledContractTest {
     assertThat(check(input(election, otherNullifier, statement, ciphertext, proof))).isNotNull();
     assertThat(check(input(election + 1, nullifier, statement, ciphertext, proof))).isNotNull();
     final byte[] heavier = statement.clone();
-    heavier[heavier.length - 1] ^= 1; // the second class's points
+    heavier[heavier.length - 6] ^= 1; // the second class's points
     assertThat(check(input(election, nullifier, heavier, ciphertext, proof))).isNotNull();
     final byte[] otherRoot = statement.clone();
     otherRoot[40] ^= 1;
     assertThat(check(input(election, nullifier, otherRoot, ciphertext, proof))).isNotNull();
+    final byte[] replayed = statement.clone();
+    replayed[replayed.length - 1] = 1; // the chain already holds a ballot for this nullifier
+    assertThat(check(input(election, nullifier, replayed, ciphertext, proof))).isNotNull();
+    final byte[] moreCandidates = statement.clone();
+    moreCandidates[moreCandidates.length - 5] += 1;
+    assertThat(check(input(election, nullifier, moreCandidates, ciphertext, proof))).isNotNull();
     final byte[] otherCiphertext = ciphertext.clone();
     otherCiphertext[100] ^= 1;
     assertThat(check(input(election, nullifier, statement, otherCiphertext, proof))).isNotNull();

@@ -17,7 +17,7 @@ fn main() {
     let root = merkle_root(&leaves).unwrap();
     println!("5,000 leaves and their root: {:.2} s", t.elapsed().as_secs_f64());
     let other = [leaf_of(&secret_from_seed(&[1; 32]))];
-    let stmt = Statement { roots: vec![merkle_root(&other).unwrap(), root, merkle_root(&other).unwrap()], weights: vec![300_000, 33, 37_500] };
+    let stmt = Statement { roots: vec![merkle_root(&other).unwrap(), root, merkle_root(&other).unwrap()], weights: vec![300_000, 33, 37_500], candidates: 2, seq: 0 };
     println!("| candidates | Prove (s) | Verify (s) | Verify, chain warm (s) | Proof (KiB) | Ballot (KiB) |");
     println!("|---|---|---|---|---|---|");
     for slots in [3usize, 9] {
@@ -25,6 +25,7 @@ fn main() {
         let mut r = vec![0u8; keygen_random_len(&p, slots)];
         rng.fill_bytes(&mut r);
         let (_, pk) = keygen_share(&p, &crs_seed(&p), slots, &r);
+        let stmt = Statement { candidates: (slots - 1) as u8, ..stmt.clone() };
         let t = Instant::now();
         let b = prove_anon(&p, &pk, Some(1), 1, &secrets[4321], 1, &leaves, &stmt, [9; 32]).unwrap();
         let prove_s = t.elapsed().as_secs_f64();

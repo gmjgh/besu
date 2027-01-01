@@ -16,7 +16,7 @@ fn main() {
     let (_, pk) = keygen_share(&p, &crs_seed(&p), 3, &r); // two candidates and the turnout
     let secrets: Vec<_> = (0..5u8).map(|i| secret_from_seed(&[i + 40; 32])).collect();
     let classes = [vec![leaf_of(&secrets[0]), leaf_of(&secrets[1])], vec![leaf_of(&secrets[2]), leaf_of(&secrets[3]), leaf_of(&secrets[4])]];
-    let stmt = Statement { roots: classes.iter().map(|c| merkle_root(c).unwrap()).collect(), weights: vec![250_000, 75_000] };
+    let stmt = Statement { roots: classes.iter().map(|c| merkle_root(c).unwrap()).collect(), weights: vec![250_000, 75_000], candidates: 2, seq: 0 };
     let election = 9u64;
     let b = prove_anon(&p, &pk, Some(1), election, &secrets[3], 1, &classes[1], &stmt, [5u8; 32]).unwrap();
     verify_anon_chain(&p, &pk, &b.ciphertext, &b.proof, election, &b.nullifier, &stmt.to_bytes(), true).expect("the vector passes the chain's check");

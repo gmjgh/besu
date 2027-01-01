@@ -46,7 +46,7 @@ pub const DEPTH: usize = 16;
 /// Most weight classes an election may have (distinct points values among its voters).
 pub const MAX_CLASSES: usize = 8;
 /// Envelope version of an anonymous ballot proof (public-weight ballots use 1).
-pub const ANON_VERSION: u8 = 2;
+pub const ANON_VERSION: u8 = 3;
 /// Domain tags in the fifth lane of the leaf and nullifier permutations.
 pub const DOM_LEAF: u64 = 0x4c45_4146; // "LEAF"
 pub const DOM_NULLIFIER: u64 = 0x4e55_4c4c; // "NULL"
@@ -228,20 +228,29 @@ pub fn secret_from_seed(seed: &[u8; 32]) -> Digest4 {
 pub struct Statement {
     pub roots: Vec<Digest4>,
     pub weights: Vec<u64>,
+    /// Candidates in the election; the key must have one slot more (the turnout).
+    pub candidates: u8,
+    /// How many ballots the chain already holds for this ballot's nullifier. Binding it into the proof makes an
+    /// earlier ballot unusable once a later one is in, so nobody can replay a voter's old ballot over a re-vote.
+    pub seq: u32,
 }
 
 impl Statement {
-    /// Format: one byte with the number of classes (1..=8), the roots (32 bytes each, see `digest_from_bytes`), then
-    /// the points (4 bytes each, big-endian).
+    /// Format: one byte with the number of classes (1..=8), the roots (32 bytes each, see `digest_from_bytes`), the
+    /// points (4 bytes each, big-endian), one byte with the number of candidates, then the ballot's sequence number
+    /// for its nullifier (4 bytes, big-endian).
     pub fn from_bytes(b: &[u8]) -> Result<Self, String> {
         let classes = *b.first().ok_or("empty statement")? as usize;
-        if classes == 0 || classes > MAX_CLASSES || b.len() != 1 + 36 * classes {
+        if classes == 0 || classes > MAX_CLASSES || b.len() != 1 + 36 * classes + 5 {
             return Err("statement has the wrong size".into());
         }
         let roots = (0..classes).map(|g| digest_from_bytes(&b[1 + 32 * g..1 + 32 * g + 32])).collect::<Result<Vec<_>, _>>()?;
         let off = 1 + 32 * classes;
         let weights: Vec<u64> = (0..classes).map(|g| u32::from_be_bytes(b[off + 4 * g..off + 4 * g + 4].try_into().unwrap()) as u64).collect();
-        let s = Statement { roots, weights };
+        let tail = 1 + 36 * classes;
+        let candidates = b[tail];
+        let seq = u32::from_be_bytes(b[tail + 1..tail + 5].try_into().unwrap());
+        let s = Statement { roots, weights, candidates, seq };
         s.check(1 << 20)?;
         Ok(s)
     }
@@ -254,6 +263,8 @@ impl Statement {
         for &w in &self.weights {
             out.extend_from_slice(&(w as u32).to_be_bytes());
         }
+        out.push(self.candidates);
+        out.extend_from_slice(&self.seq.to_be_bytes());
         out
     }
 
@@ -264,12 +275,15 @@ impl Statement {
         if self.weights.iter().any(|&w| w == 0 || w as u128 >= t) {
             return Err("class points must be between 1 and t - 1".into());
         }
+        if self.candidates == 0 || self.candidates as usize > MAX_SLOTS {
+            return Err("an election has 1 to MAX_SLOTS candidates".into());
+        }
         Ok(())
     }
 
     fn digest(&self, p: &Params, pk_bytes: &[u8], election: u64) -> [Val; 4] {
         let mut k = Keccak256::new();
-        Digest::update(&mut k, b"universitas-anon-statement-v1");
+        Digest::update(&mut k, b"universitas-anon-statement-v2");
         Digest::update(&mut k, p.to_bytes());
         Digest::update(&mut k, Keccak256::digest(pk_bytes));
         Digest::update(&mut k, election.to_le_bytes());
@@ -576,6 +590,9 @@ pub fn prove_anon(p: &Params, pk_bytes: &[u8], choice: Option<usize>, election: 
     if slots < 2 {
         return Err("an anonymous ballot needs a candidate slot and the turnout slot".into());
     }
+    if slots != stmt.candidates as usize + 1 {
+        return Err("the key must have one slot per candidate and one for the turnout".into());
+    }
     if matches!(choice, Some(c) if c >= slots - 1) {
         return Err("no such candidate".into());
     }
@@ -761,6 +778,9 @@ fn verify_anon_inner(p: &Params, pk_bytes: &[u8], ciphertext: &[u8], proof: &[u8
     if pk.slots < 2 || pk.slots > MAX_SLOTS + 1 || c2.len() != pk.slots {
         return Err("ciphertext and key disagree on the number of slots".into());
     }
+    if pk.slots != stmt.candidates as usize + 1 {
+        return Err("the key must have one slot per candidate and one for the turnout".into());
+    }
     let lay = layout(p.n, pk.slots);
     if env.proof.degree_bits != lay.height.trailing_zeros() as usize + 1 {
         return Err("proof has the wrong trace height".into());
@@ -850,16 +870,19 @@ pub unsafe extern "C" fn stark_anon_prove(params: *const u8, pk: *const u8, pk_l
     let voter_seed: [u8; 32] = super::slice(voter_seed, 32).try_into().unwrap();
     let seed: [u8; 32] = super::slice(seed, 32).try_into().unwrap();
     let choice = if choice == u32::MAX { None } else { Some(choice as usize) };
-    let out = (|| {
-        let stmt = Statement::from_bytes(super::slice(stmt, stmt_len))?;
-        let leaves = leaves_from_bytes(super::slice(leaves, leaves_len))?;
-        let b = prove_anon(&p, super::slice(pk, pk_len), choice, election, &secret_from_seed(&voter_seed), class as usize, &leaves, &stmt, seed)?;
+    let (pk, stmt, leaves) = (super::slice(pk, pk_len), super::slice(stmt, stmt_len), super::slice(leaves, leaves_len));
+    let out = std::panic::catch_unwind(|| {
+        let stmt = Statement::from_bytes(stmt)?;
+        let leaves = leaves_from_bytes(leaves)?;
+        pqballot_wasm::try_decode_public_key(pk, &p).ok_or("malformed public key")?;
+        let b = prove_anon(&p, pk, choice, election, &secret_from_seed(&voter_seed), class as usize, &leaves, &stmt, seed)?;
         let mut out = (b.ciphertext.len() as u32).to_le_bytes().to_vec();
         out.extend_from_slice(&b.ciphertext);
         out.extend_from_slice(&b.nullifier);
         out.extend_from_slice(&b.proof);
         Ok(out)
-    })();
+    })
+    .unwrap_or_else(|_| Err("malformed key or inputs".to_string()));
     super::result(out)
 }
 
@@ -904,6 +927,8 @@ mod tests {
         let stmt = Statement {
             roots: leaves.iter().map(|l| merkle_root(l).unwrap()).collect(),
             weights: vec![300_000, 33_333, 37_500],
+            candidates: 2,
+            seq: 0,
         };
         (secrets, leaves, stmt)
     }
@@ -971,6 +996,17 @@ mod tests {
         let mut other_root = stmt.clone();
         other_root.roots[2] = merkle_root(&leaves[2][..3]).unwrap();
         assert!(verify_anon(&p, &pk, &a.ciphertext, &a.proof, 5, &a.nullifier, &other_root).is_err(), "other tree");
+        // a ballot proved as the nullifier's first is refused once the chain holds one, so it cannot be replayed
+        let mut later = stmt.clone();
+        later.seq = 1;
+        assert!(verify_anon(&p, &pk, &a.ciphertext, &a.proof, 5, &a.nullifier, &later).is_err(), "replayed over a re-vote");
+        let mut more = stmt.clone();
+        more.candidates = 3;
+        assert!(verify_anon(&p, &pk, &a.ciphertext, &a.proof, 5, &a.nullifier, &more).is_err(), "other candidate count");
+        assert!(prove_anon(&p, &pk, Some(0), 5, &secrets[6], 2, &leaves[2], &more, [3; 32]).is_err(), "key without a slot per candidate");
+        let revote = prove_anon(&p, &pk, Some(1), 5, &secrets[6], 2, &leaves[2], &later, [5; 32]).unwrap();
+        verify_anon(&p, &pk, &revote.ciphertext, &revote.proof, 5, &revote.nullifier, &later).unwrap();
+        assert!(verify_anon_chain(&p, &pk, &revote.ciphertext, &revote.proof, 5, &revote.nullifier, &later.to_bytes()[..later.to_bytes().len() - 1], true).is_err(), "short statement");
         // the same voter gets the same nullifier for every ballot in an election, and another one elsewhere
         let again = prove_anon(&p, &pk, Some(1), 5, &secrets[6], 2, &leaves[2], &stmt, [4; 32]).unwrap();
         assert_eq!(again.nullifier, a.nullifier);
